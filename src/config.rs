@@ -1,0 +1,122 @@
+//! Configuration types for Candy-Spoof.
+//!
+//! Both client and server share this configuration schema. Load with
+//! `Config::from_file("config/client.toml")`.
+
+use std::net::Ipv4Addr;
+use serde::Deserialize;
+
+/// Top-level configuration loaded from a TOML file.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Config {
+    /// The real (physical) IPv4 address of this node.
+    pub real_ip: Ipv4Addr,
+
+    /// The real IPv4 address of the remote peer.
+    pub peer_real_ip: Ipv4Addr,
+
+    /// The spoofed source IP this node puts in outgoing packets.
+    pub spoofed_ip: Ipv4Addr,
+
+    /// The spoofed source IP the peer uses (expected in incoming packets).
+    pub peer_spoofed_ip: Ipv4Addr,
+
+    /// Optional pool of spoofed IPs for rotation.  If empty, `spoofed_ip` is
+    /// always used.
+    #[serde(default)]
+    pub spoofed_ip_pool: Vec<Ipv4Addr>,
+
+    /// UDP destination port used for the data channel.
+    pub data_port: u16,
+
+    /// ICMP echo identifier used to distinguish Candy-Spoof control packets
+    /// from regular ping traffic.
+    pub icmp_id: u16,
+
+    /// Whitelist of peer real IPs whose packets are accepted. In addition to
+    /// `peer_real_ip`, any address in this list is trusted.
+    #[serde(default)]
+    pub allowed_peers: Vec<Ipv4Addr>,
+
+    /// Number of independent parallel tunnels to maintain.
+    #[serde(default = "default_tunnel_count")]
+    pub tunnel_count: usize,
+
+    /// Pre-shared key (hex string) used to authenticate packets.  Both sides
+    /// must share the same key.
+    pub pre_shared_key: String,
+
+    /// Network interface name to bind raw sockets to (e.g. "eth0", "ens3").
+    pub interface: String,
+
+    /// TUN interface name (e.g. "candy0").
+    #[serde(default = "default_tun_name")]
+    pub tun_name: String,
+
+    /// Local TUN interface IPv4 address.
+    pub tun_ip: Ipv4Addr,
+
+    /// Remote TUN interface IPv4 address.
+    pub tun_peer_ip: Ipv4Addr,
+
+    /// Netmask for the TUN interface.
+    #[serde(default = "default_tun_netmask")]
+    pub tun_netmask: Ipv4Addr,
+
+    /// Maximum payload size per tunnel packet (bytes, default 1380).
+    #[serde(default = "default_mtu")]
+    pub mtu: usize,
+
+    /// MTU for the TUN interface (clamped to `mtu`).
+    #[serde(default = "default_tun_mtu")]
+    pub tun_mtu: usize,
+
+    /// Initial congestion window in packets.
+    #[serde(default = "default_cwnd")]
+    pub initial_cwnd: f64,
+
+    /// Channel capacity for per-tunnel queues.
+    #[serde(default = "default_channel_capacity")]
+    pub channel_capacity: usize,
+
+    /// Client-side port filter (TCP/UDP). Set to 0 to forward all ports.
+    pub forward_port: u16,
+}
+
+fn default_tunnel_count() -> usize { 4 }
+fn default_mtu() -> usize { 1380 }
+fn default_cwnd() -> f64 { 10.0 }
+fn default_tun_name() -> String { "candy0".to_string() }
+fn default_tun_netmask() -> Ipv4Addr { Ipv4Addr::new(255, 255, 255, 252) }
+fn default_tun_mtu() -> usize { default_mtu() }
+fn default_channel_capacity() -> usize { 4096 }
+
+impl Config {
+    /// Load configuration from a TOML file.
+    pub fn from_file(path: &str) -> anyhow::Result<Self> {
+        let content = std::fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("Cannot read config '{}': {}", path, e))?;
+        toml::from_str(&content)
+            .map_err(|e| anyhow::anyhow!("Invalid config '{}': {}", path, e))
+    }
+
+    /// Returns true if `ip` is a trusted peer address.
+    pub fn is_peer_allowed(&self, ip: &Ipv4Addr) -> bool {
+        *ip == self.peer_real_ip
+            || *ip == self.peer_spoofed_ip
+            || self.allowed_peers.contains(ip)
+    }
+
+    /// Pick a (possibly random) spoofed source IP from the configured pool.
+    /// Falls back to `spoofed_ip` when the pool is empty.
+    pub fn pick_spoofed_ip(&self) -> Ipv4Addr {
+        if self.spoofed_ip_pool.is_empty() {
+            return self.spoofed_ip;
+        }
+        use rand::seq::SliceRandom;
+        *self
+            .spoofed_ip_pool
+            .choose(&mut rand::thread_rng())
+            .unwrap_or(&self.spoofed_ip)
+    }
+}
