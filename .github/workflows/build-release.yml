@@ -13,7 +13,7 @@ env:
 jobs:
   build:
     name: Build Linux binaries (glibc 2.31)
-    runs-on: ubuntu-20.04
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
