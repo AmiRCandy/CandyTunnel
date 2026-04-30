@@ -45,7 +45,6 @@ allowed_peers = []
 
 tunnel_count = 4
 mtu = 1380
-initial_cwnd = 10.0
 
 # Per-tunnel channel capacity (higher helps absorb bursts).
 channel_capacity = 4096

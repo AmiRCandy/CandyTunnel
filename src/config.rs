@@ -71,10 +71,6 @@ pub struct Config {
     #[serde(default = "default_tun_mtu")]
     pub tun_mtu: usize,
 
-    /// Initial congestion window in packets.
-    #[serde(default = "default_cwnd")]
-    pub initial_cwnd: f64,
-
     /// Channel capacity for per-tunnel queues.
     #[serde(default = "default_channel_capacity")]
     pub channel_capacity: usize,
@@ -91,7 +87,6 @@ pub struct Config {
 
 fn default_tunnel_count() -> usize { 4 }
 fn default_mtu() -> usize { 1380 }
-fn default_cwnd() -> f64 { 10.0 }
 fn default_tun_name() -> String { "candy0".to_string() }
 fn default_tun_netmask() -> Ipv4Addr { Ipv4Addr::new(255, 255, 255, 252) }
 fn default_tun_mtu() -> usize { default_mtu() }

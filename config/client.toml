@@ -54,9 +54,6 @@ tunnel_count = 4
 # Maximum payload bytes per packet (stay below 1400 to avoid fragmentation).
 mtu = 1380
 
-# Initial congestion window in packets.
-initial_cwnd = 10.0
-
 # Per-tunnel channel capacity (higher helps absorb bursts).
 channel_capacity = 4096
 
