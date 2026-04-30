@@ -26,6 +26,9 @@ peer_spoofed_ip = "1.2.3.4"
 # Channel Settings
 # ─────────────────────────────────────────────────────────────────────────────
 
+# Transport protocol used for all tunnel traffic: "udp" or "icmp".
+protocol = "udp"
+
 # UDP port for the data channel.  Must match server.
 data_port = 51820
 

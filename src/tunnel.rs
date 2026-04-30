@@ -17,6 +17,7 @@ use dashmap::DashMap;
 use tokio::sync::{mpsc, Mutex, Notify};
 
 use crate::config::Config;
+use crate::config::TunnelProtocol;
 use crate::packet::{CandyPacket, PacketKind};
 use crate::raw_socket::{OutPacket, RawSender};
 
@@ -416,32 +417,46 @@ impl TunnelManager {
             let mut t = tunnel.lock().await;
             t.make_data_packet(payload)
         };
-        self.tx_data(pkt).await
+        self.tx_packet(pkt).await
     }
 
-    async fn tx_control(&self, pkt: CandyPacket) -> Result<()> {
-        let a   = &self.0.addr;
-        let enc = pkt.encode();
-        let out = OutPacket::Icmp {
-            src_ip:  a.local_spoof,
-            dst_ip:  a.peer_real,
-            id:      a.icmp_id,
-            seq:     (pkt.seq & 0xffff) as u16,
-            payload: enc,
-        };
-        self.0.sender.send(out).await
-    }
+    async fn tx_control(&self, pkt: CandyPacket) -> Result<()> { self.tx_packet(pkt).await }
+    async fn tx_data(&self, pkt: CandyPacket) -> Result<()> { self.tx_packet(pkt).await }
 
-    async fn tx_data(&self, pkt: CandyPacket) -> Result<()> {
+    async fn tx_packet(&self, pkt: CandyPacket) -> Result<()> {
         let a   = &self.0.addr;
         let enc = pkt.encode();
-        let out = OutPacket::Udp {
-            src_ip:   a.local_spoof,
-            dst_ip:   a.peer_real,
-            src_port: a.data_port,
-            dst_port: a.data_port,
-            payload:  enc,
+
+        let out = match self.0.cfg.protocol {
+            TunnelProtocol::Udp => OutPacket::Udp {
+                src_ip:   a.local_spoof,
+                dst_ip:   a.peer_real,
+                src_port: a.data_port,
+                dst_port: a.data_port,
+                payload:  enc,
+            },
+            TunnelProtocol::Icmp => {
+                let seq = (pkt.seq & 0xffff) as u16;
+                if a.is_server {
+                    OutPacket::IcmpReply {
+                        src_ip:  a.local_spoof,
+                        dst_ip:  a.peer_real,
+                        id:      a.icmp_id,
+                        seq,
+                        payload: enc,
+                    }
+                } else {
+                    OutPacket::Icmp {
+                        src_ip:  a.local_spoof,
+                        dst_ip:  a.peer_real,
+                        id:      a.icmp_id,
+                        seq,
+                        payload: enc,
+                    }
+                }
+            }
         };
+
         self.0.sender.send(out).await
     }
 }

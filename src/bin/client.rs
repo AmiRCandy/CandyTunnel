@@ -62,7 +62,7 @@ async fn main() -> Result<()> {
     let mut allowed = cfg.allowed_peers.clone();
     allowed.push(cfg.peer_real_ip);
     allowed.push(cfg.peer_spoofed_ip);
-    let mut receiver = RawReceiver::spawn(cfg.data_port, cfg.icmp_id, allowed)?;
+    let mut receiver = RawReceiver::spawn(cfg.protocol, cfg.data_port, cfg.icmp_id, allowed)?;
 
     // Build the tunnel manager.
     let peer_addr = PeerAddr {

@@ -6,6 +6,13 @@
 use std::net::Ipv4Addr;
 use serde::Deserialize;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TunnelProtocol {
+    Udp,
+    Icmp,
+}
+
 /// Top-level configuration loaded from a TOML file.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
@@ -25,6 +32,10 @@ pub struct Config {
     /// always used.
     #[serde(default)]
     pub spoofed_ip_pool: Vec<Ipv4Addr>,
+
+    /// Transport protocol used for all tunnel traffic.
+    #[serde(default = "default_tunnel_protocol")]
+    pub protocol: TunnelProtocol,
 
     /// UDP destination port used for the data channel.
     pub data_port: u16,
@@ -87,6 +98,7 @@ pub struct Config {
 
 fn default_tunnel_count() -> usize { 4 }
 fn default_mtu() -> usize { 1380 }
+fn default_tunnel_protocol() -> TunnelProtocol { TunnelProtocol::Udp }
 fn default_tun_name() -> String { "candy0".to_string() }
 fn default_tun_netmask() -> Ipv4Addr { Ipv4Addr::new(255, 255, 255, 252) }
 fn default_tun_mtu() -> usize { default_mtu() }

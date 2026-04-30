@@ -26,6 +26,7 @@ use pnet_packet::udp::MutableUdpPacket;
 use pnet_packet::Packet;
 use tokio::sync::mpsc;
 
+use crate::config::TunnelProtocol;
 use crate::packet::CandyPacket;
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -123,43 +124,41 @@ pub struct RawReceiver {
 }
 
 impl RawReceiver {
-    /// Spawn background threads for UDP and ICMP reception and return a
-    /// combined `RawReceiver`.
+    /// Spawn background threads for reception and return a `RawReceiver`.
     ///
     /// `icmp_id` – the ICMP identifier to match (filters out foreign pings).
     /// `allowed` – set of peer IPs whose packets are trusted.
     pub fn spawn(
+        protocol:    TunnelProtocol,
         data_port:   u16,
         icmp_id:     u16,
         allowed:     Vec<Ipv4Addr>,
     ) -> Result<Self> {
         let (tx, rx) = mpsc::channel::<InPacket>(4096);
 
-        let udp_fd   = create_raw_recv_socket(libc::IPPROTO_UDP as libc::c_int)?;
-        let icmp_fd  = create_raw_recv_socket(libc::IPPROTO_ICMP as libc::c_int)?;
-
-        // UDP receive thread
-        {
-            let tx2      = tx.clone();
-            let allowed2 = allowed.clone();
-            std::thread::Builder::new()
-                .name("raw-recv-udp".into())
-                .spawn(move || {
-                    udp_recv_loop(udp_fd, data_port, &allowed2, tx2);
-                })
-                .context("spawn udp recv thread")?;
-        }
-
-        // ICMP receive thread
-        {
-            let tx2      = tx;
-            let allowed2 = allowed;
-            std::thread::Builder::new()
-                .name("raw-recv-icmp".into())
-                .spawn(move || {
-                    icmp_recv_loop(icmp_fd, icmp_id, &allowed2, tx2);
-                })
-                .context("spawn icmp recv thread")?;
+        match protocol {
+            TunnelProtocol::Udp => {
+                let udp_fd = create_raw_recv_socket(libc::IPPROTO_UDP as libc::c_int)?;
+                let tx2      = tx;
+                let allowed2 = allowed;
+                std::thread::Builder::new()
+                    .name("raw-recv-udp".into())
+                    .spawn(move || {
+                        udp_recv_loop(udp_fd, data_port, &allowed2, tx2);
+                    })
+                    .context("spawn udp recv thread")?;
+            }
+            TunnelProtocol::Icmp => {
+                let icmp_fd = create_raw_recv_socket(libc::IPPROTO_ICMP as libc::c_int)?;
+                let tx2      = tx;
+                let allowed2 = allowed;
+                std::thread::Builder::new()
+                    .name("raw-recv-icmp".into())
+                    .spawn(move || {
+                        icmp_recv_loop(icmp_fd, icmp_id, &allowed2, tx2);
+                    })
+                    .context("spawn icmp recv thread")?;
+            }
         }
 
         Ok(Self { rx })
