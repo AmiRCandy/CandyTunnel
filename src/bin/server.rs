@@ -92,7 +92,7 @@ async fn main() -> Result<()> {
     let tun_reader = tun.clone();
     let pool_reader = pool.clone();
     tokio::spawn(async move {
-        if let Err(e) = run_tun_reader(tun_reader, pool_reader, 0).await {
+        if let Err(e) = run_tun_reader(tun_reader, pool_reader, &[]).await {
             log::warn!("tun reader stopped: {}", e);
         }
     });

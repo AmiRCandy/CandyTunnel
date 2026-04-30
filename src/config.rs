@@ -79,7 +79,13 @@ pub struct Config {
     #[serde(default = "default_channel_capacity")]
     pub channel_capacity: usize,
 
-    /// Client-side port filter (TCP/UDP). Set to 0 to forward all ports.
+    /// Client-side port filter (TCP/UDP). When set, overrides `forward_port`.
+    #[serde(default)]
+    pub forward_ports: Vec<u16>,
+
+    /// Legacy single port (TCP/UDP). Used only if `forward_ports` is empty.
+    /// Set to 0 to forward all ports.
+    #[serde(default = "default_forward_port")]
     pub forward_port: u16,
 }
 
@@ -90,6 +96,7 @@ fn default_tun_name() -> String { "candy0".to_string() }
 fn default_tun_netmask() -> Ipv4Addr { Ipv4Addr::new(255, 255, 255, 252) }
 fn default_tun_mtu() -> usize { default_mtu() }
 fn default_channel_capacity() -> usize { 4096 }
+fn default_forward_port() -> u16 { 0 }
 
 impl Config {
     /// Load configuration from a TOML file.
@@ -118,5 +125,21 @@ impl Config {
             .spoofed_ip_pool
             .choose(&mut rand::thread_rng())
             .unwrap_or(&self.spoofed_ip)
+    }
+
+    /// Normalized client port filter list. Empty means "no filter".
+    pub fn effective_forward_ports(&self) -> Vec<u16> {
+        let mut ports = if !self.forward_ports.is_empty() {
+            self.forward_ports.clone()
+        } else if self.forward_port != 0 {
+            vec![self.forward_port]
+        } else {
+            Vec::new()
+        };
+
+        ports.retain(|p| *p != 0);
+        ports.sort_unstable();
+        ports.dedup();
+        ports
     }
 }

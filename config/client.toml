@@ -60,8 +60,11 @@ initial_cwnd = 10.0
 # Per-tunnel channel capacity (higher helps absorb bursts).
 channel_capacity = 4096
 
-# Client-side port filter (TCP/UDP). Set to 0 to forward all ports.
-forward_port = 8080
+# Client-side port filter (TCP/UDP). Use multiple ports if needed.
+forward_ports = [8080, 8443]
+
+# Legacy single port (used only if forward_ports is empty).
+forward_port = 0
 
 # ─────────────────────────────────────────────────────────────────────────────
 # TUN Interface

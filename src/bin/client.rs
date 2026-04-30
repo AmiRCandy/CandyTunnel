@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 
 use candy_spoof::config::Config;
 use candy_spoof::raw_socket::{RawReceiver, RawSender};
+use candy_spoof::port_forward::PortForwardGuard;
 use candy_spoof::tun::TunDevice;
 use candy_spoof::tun_bridge::{
     run_tun_reader, spawn_tun_writer, spawn_tunnel_to_tun, TunnelPool,
@@ -23,7 +24,7 @@ use candy_spoof::tun_bridge::{
 use candy_spoof::tunnel::{PeerAddr, TunnelManager};
 
 #[derive(Parser, Debug)]
-#[command(name = "client", about = "Candy-Spoof client (SOCKS5 proxy)")]
+#[command(name = "client", about = "Candy-Spoof client (TUN forwarder)")]
 struct Args {
     /// Path to the TOML configuration file.
     #[arg(short, long, default_value = "config/client.toml")]
@@ -133,6 +134,11 @@ async fn run_tun_client(cfg: Arc<Config>, manager: TunnelManager) -> Result<()> 
         tun_mtu,
     )?);
 
+    let forward_ports = cfg.effective_forward_ports();
+
+    // Install client-side port forwarding rules (iptables on Linux).
+    let _port_forward = PortForwardGuard::apply(&cfg)?;
+
     let pool = TunnelPool::new();
 
     let (net_to_tun_tx, net_to_tun_rx) = mpsc::channel::<Bytes>(cfg.channel_capacity);
@@ -157,11 +163,11 @@ async fn run_tun_client(cfg: Arc<Config>, manager: TunnelManager) -> Result<()> 
         tun.mtu()
     );
 
-    if cfg.forward_port == 0 {
-        log::warn!("forward_port=0 - forwarding all TCP/UDP ports");
+    if forward_ports.is_empty() {
+        log::warn!("forward_ports empty - forwarding all TCP/UDP ports");
     } else {
-        log::info!("forwarding TCP/UDP port {}", cfg.forward_port);
+        log::info!("forwarding TCP/UDP ports {:?}", forward_ports);
     }
 
-    run_tun_reader(tun, pool, cfg.forward_port).await
+    run_tun_reader(tun, pool, &forward_ports).await
 }

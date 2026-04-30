@@ -50,8 +50,9 @@ initial_cwnd = 10.0
 # Per-tunnel channel capacity (higher helps absorb bursts).
 channel_capacity = 4096
 
-# Client-side port filter is ignored on the server, but the field is required.
-forward_port = 8080
+# Client-side port filter is ignored on the server, but the fields are required.
+forward_ports = [8080, 8443]
+forward_port = 0
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Network Interface

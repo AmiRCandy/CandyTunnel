@@ -62,10 +62,14 @@ Start the client with the configuration file:
 sudo ./target/release/client --config config/client.toml
 ```
 The client creates a TUN interface (see `tun_name`). Send traffic to the
-server-side TUN address (`tun_peer_ip`) and chosen `forward_port` to have it
-forwarded through the tunnel. Set `forward_port = 0` to forward all TCP/UDP
-ports. Non-TCP/UDP protocols are always accepted and forwarded.
-Ensure the server is listening on `forward_port` (bind to `0.0.0.0` or `tun_ip`).
+server-side TUN address (`tun_peer_ip`) and chosen `forward_ports` to have it
+forwarded through the tunnel. If no ports are configured, all TCP/UDP ports are
+forwarded for traffic already routed to the TUN. Non-TCP/UDP protocols are
+always accepted and forwarded.
+Ensure the server is listening on each forwarded port (bind to `0.0.0.0` or `tun_ip`).
+On Linux, the client automatically installs iptables NAT rules for
+`forward_ports` so that inbound TCP/UDP traffic to the client is redirected to
+`tun_peer_ip` while preserving the destination port.
 
 ## Configuration
 
@@ -87,7 +91,8 @@ Ensure the server is listening on `forward_port` (bind to `0.0.0.0` or `tun_ip`)
 | `tun_netmask` | both | TUN netmask (default `255.255.255.252`) |
 | `tun_mtu` | both | TUN MTU (clamped to `mtu`) |
 | `channel_capacity` | both | Per-tunnel channel capacity (default `4096`) |
-| `forward_port` | client | TCP/UDP destination port filter (0 = all) |
+| `forward_ports` | client | TCP/UDP destination port list (empty = all) |
+| `forward_port` | client | Legacy single port (used only if `forward_ports` empty) |
 | `tunnel_count` | both | Number of parallel tunnels (default `4`) |
 | `mtu` | both | Max payload bytes per packet (default `1380`) |
 | `initial_cwnd` | both | Initial congestion window in packets (default `10`) |
@@ -102,7 +107,7 @@ Refer to `config/client.toml` and `config/server.toml` for complete configuratio
 
 ```
 [Application]
-     │  IP (TCP/UDP/ICMP/...) → tun_peer_ip:forward_port
+     │  IP (TCP/UDP/ICMP/...) → tun_peer_ip:forward_ports
      ▼
 [TUN Interface – candy0]
      │  Candy-Spoof data (ARQ + CC)

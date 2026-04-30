@@ -136,14 +136,14 @@ pub fn parse_ipv4_meta(packet: &[u8]) -> Option<PacketMeta> {
 
 /// Returns true if the packet should be forwarded based on the port filter.
 ///
-/// When `forward_port` is 0, all TCP/UDP ports are accepted. For non-TCP/UDP
-/// protocols, packets are always accepted.
-pub fn should_forward(meta: &PacketMeta, forward_port: u16) -> bool {
-    if forward_port == 0 {
+/// When `forward_ports` is empty, all TCP/UDP ports are accepted. For
+/// non-TCP/UDP protocols, packets are always accepted.
+pub fn should_forward(meta: &PacketMeta, forward_ports: &[u16]) -> bool {
+    if forward_ports.is_empty() {
         return true;
     }
     match meta.dst_port {
-        Some(p) => p == forward_port,
+        Some(p) => forward_ports.contains(&p),
         None => true,
     }
 }
@@ -185,7 +185,7 @@ pub fn spawn_tunnel_to_tun(mut app_rx: mpsc::Receiver<Bytes>, tx: mpsc::Sender<B
 pub async fn run_tun_reader(
     tun: Arc<TunDevice>,
     pool: TunnelPool,
-    forward_port: u16,
+    forward_ports: &[u16],
 ) -> Result<()> {
     loop {
         if pool.is_empty().await {
@@ -213,7 +213,7 @@ pub async fn run_tun_reader(
             }
         };
 
-        if !should_forward(&meta, forward_port) {
+        if !should_forward(&meta, forward_ports) {
             continue;
         }
 
@@ -287,8 +287,8 @@ mod tests {
             8080,
         );
         let meta = parse_ipv4_meta(&pkt).unwrap();
-        assert!(should_forward(&meta, 8080));
-        assert!(!should_forward(&meta, 9090));
-        assert!(should_forward(&meta, 0));
+        assert!(should_forward(&meta, &[8080]));
+        assert!(!should_forward(&meta, &[9090]));
+        assert!(should_forward(&meta, &[]));
     }
 }

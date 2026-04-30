@@ -62,10 +62,12 @@ sudo cargo run --bin server -- --config config/server.toml
 sudo ./target/release/client --config config/client.toml
 ```
 کلاینت یک رابط TUN ایجاد می‌کند (طبق `tun_name`). برای استفاده، ترافیک را به
-آدرس TUN سمت سرور (`tun_peer_ip`) و پورت `forward_port` بفرستید تا از تونل عبور کند.
-اگر `forward_port = 0` باشد، همه پورت‌های TCP/UDP فوروارد می‌شوند. پروتکل‌های
-غیر از TCP/UDP همیشه پذیرفته و فوروارد می‌شوند.
-مطمئن شوید سرویس سرور روی `forward_port` گوش می‌دهد (روی `0.0.0.0` یا `tun_ip`).
+آدرس TUN سمت سرور (`tun_peer_ip`) و پورت‌های `forward_ports` بفرستید تا از تونل عبور کند.
+اگر هیچ پورتی تنظیم نشده باشد، همه پورت‌های TCP/UDP برای ترافیکی که از TUN عبور می‌کند
+فوروارد می‌شوند. پروتکل‌های غیر از TCP/UDP همیشه پذیرفته و فوروارد می‌شوند.
+مطمئن شوید سرویس سرور روی هر پورت فوروارد شده گوش می‌دهد (روی `0.0.0.0` یا `tun_ip`).
+در Linux، کلاینت به صورت خودکار قوانین NAT در iptables را برای `forward_ports`
+نصب می‌کند تا ترافیک ورودی TCP/UDP به کلاینت به `tun_peer_ip` هدایت شود و شماره پورت حفظ شود.
 
 ## پیکربندی
 
@@ -87,7 +89,8 @@ sudo ./target/release/client --config config/client.toml
 | `tun_netmask` | هر دو | netmask رابط TUN (پیش‌فرض `255.255.255.252`) |
 | `tun_mtu` | هر دو | MTU رابط TUN (به `mtu` محدود می‌شود) |
 | `channel_capacity` | هر دو | ظرفیت صف هر تونل (پیش‌فرض `4096`) |
-| `forward_port` | کلاینت | فیلتر پورت مقصد TCP/UDP (صفر یعنی همه) |
+| `forward_ports` | کلاینت | لیست پورت مقصد TCP/UDP (خالی یعنی همه) |
+| `forward_port` | کلاینت | پورت تکی قدیمی (فقط اگر `forward_ports` خالی باشد) |
 | `tunnel_count` | هر دو | تعداد تونل‌های موازی (پیش‌فرض `4`) |
 | `mtu` | هر دو | حداکثر بایت بار هر بسته (پیش‌فرض `1380`) |
 | `initial_cwnd` | هر دو | پنجره ازدحام اولیه در بسته‌ها (پیش‌فرض `10`) |
@@ -102,7 +105,7 @@ sudo ./target/release/client --config config/client.toml
 
 ```
 [برنامه]
-     │  IP (TCP/UDP/ICMP/...) → tun_peer_ip:forward_port
+     │  IP (TCP/UDP/ICMP/...) → tun_peer_ip:forward_ports
      ▼
 [رابط TUN – candy0]
      │  داده Candy-Spoof (ARQ + CC)
