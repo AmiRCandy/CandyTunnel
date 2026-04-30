@@ -1,11 +1,11 @@
 //! Tunnel state machine and manager.
 //!
 //! A [`Tunnel`] represents a single logical bidirectional stream between client
-//! and server.  It owns an [`SrArq`] and a [`CongestionControl`] instance.
+//! and server. It tracks sequencing and liveness for best-effort delivery.
 //!
 //! [`TunnelManager`] multiplexes/demultiplexes packets across all active tunnels
-//! (keyed by `tunnel_id`), drives ARQ/CC, and provides the async interface used
-//! by the TUN forwarding code on both client and server.
+//! (keyed by `tunnel_id`) and provides the async interface used by the TUN
+//! forwarding code on both client and server.
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -16,8 +16,6 @@ use bytes::Bytes;
 use dashmap::DashMap;
 use tokio::sync::{mpsc, Mutex, Notify};
 
-use crate::arq::{SrArq, MAX_WINDOW};
-use crate::congestion::CongestionControl;
 use crate::config::Config;
 use crate::packet::{CandyPacket, PacketKind};
 use crate::raw_socket::{OutPacket, RawSender};
@@ -40,14 +38,11 @@ pub enum TunnelState {
 struct Tunnel {
     id:          u32,
     state:       TunnelState,
-    arq:         SrArq,
-    cc:          CongestionControl,
+    send_next:   u32,
     /// Deliver received application data to the owner of this tunnel.
     app_tx:      mpsc::Sender<Bytes>,
     last_active: Instant,
     last_heartbeat_sent: Instant,
-    /// Notified whenever the send window opens (ACK received / window update).
-    window_notify: Arc<Notify>,
     /// Notified when the tunnel transitions to Established.
     established_notify: Arc<Notify>,
 }
@@ -57,19 +52,15 @@ impl Tunnel {
         id:           u32,
         state:        TunnelState,
         init_seq:     u32,
-        init_recv:    u32,
         app_tx:       mpsc::Sender<Bytes>,
-        initial_cwnd: f64,
     ) -> Self {
         Self {
             id,
             state,
-            arq:         SrArq::new(init_seq, init_recv),
-            cc:          CongestionControl::new(initial_cwnd),
+            send_next:   init_seq,
             app_tx,
             last_active: Instant::now(),
             last_heartbeat_sent: Instant::now(),
-            window_notify:      Arc::new(Notify::new()),
             established_notify: Arc::new(Notify::new()),
         }
     }
@@ -80,39 +71,18 @@ impl Tunnel {
         Instant::now().duration_since(self.last_active) > timeout
     }
 
-    fn can_send(&self) -> bool {
-        self.arq.can_send()
-            && self.arq.in_flight() < self.cc.effective_window()
-    }
-
-    fn record_rtt(&mut self, rtt_ms: f64) {
-        self.cc.on_ack(Some(rtt_ms));
-        self.arq.update_rto(self.cc.rtt.rto);
-    }
-
-    fn on_loss(&mut self) {
-        self.cc.on_timeout();
-        self.arq.update_rto(self.cc.rtt.rto);
-    }
-
     fn apply_syn_ack(&mut self, syn_ack: &CandyPacket) -> bool {
         if self.state != TunnelState::SynSent {
             return false;
         }
-        // Peer SYN consumes one sequence number, so peer DATA starts at seq+1.
-        self.arq.set_recv_base(syn_ack.seq.wrapping_add(1));
-        self.arq.set_send_window(syn_ack.window as u32);
         self.state = TunnelState::Established;
         true
     }
 
     fn make_data_packet(&mut self, payload: Bytes) -> CandyPacket {
-        const UNASSIGNED_SEQ: u32 = u32::MAX;
-        let ack    = self.arq.recv_base();
-        let window = (MAX_WINDOW.saturating_sub(self.arq.in_flight())) as u16;
-        let mut pkt = CandyPacket::new_data(self.id, UNASSIGNED_SEQ, ack, window, payload);
-        let _seq = self.arq.enqueue(&mut pkt); // assigns sequence and buffers retransmit copy
-        pkt
+        let seq = self.send_next;
+        self.send_next = self.send_next.wrapping_add(1);
+        CandyPacket::new_data(self.id, seq, payload)
     }
 }
 
