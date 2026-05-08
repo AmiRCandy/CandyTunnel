@@ -51,7 +51,6 @@ dashmap = "6"
 clap = { version = "4", features = ["derive"] }
 
 [profile.release]
-[profile.release]
 opt-level = 3        # Maximum optimization
 lto = "fat"          # Link Time Optimization
 codegen-units = 1    # Better optimization, slower compile
