@@ -437,22 +437,12 @@ impl TunnelManager {
             },
             TunnelProtocol::Icmp => {
                 let seq = (pkt.seq & 0xffff) as u16;
-                if a.is_server {
-                    OutPacket::IcmpReply {
-                        src_ip:  a.local_spoof,
-                        dst_ip:  a.peer_real,
-                        id:      a.icmp_id,
-                        seq,
-                        payload: enc,
-                    }
-                } else {
-                    OutPacket::Icmp {
-                        src_ip:  a.local_spoof,
-                        dst_ip:  a.peer_real,
-                        id:      a.icmp_id,
-                        seq,
-                        payload: enc,
-                    }
+                OutPacket::Icmp {
+                    src_ip:  a.local_spoof,
+                    dst_ip:  a.peer_real,
+                    id:      a.icmp_id,
+                    seq,
+                    payload: enc,
                 }
             }
         };
