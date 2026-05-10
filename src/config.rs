@@ -48,11 +48,9 @@ pub struct Config {
 
     /// Whitelist of peer real IPs whose packets are accepted. In addition to
     /// `peer_real_ip`, any address in this list is trusted.
-    #[serde(default)]
     pub allowed_peers: Vec<Ipv4Addr>,
 
     /// Number of independent parallel tunnels to maintain.
-    #[serde(default = "default_tunnel_count")]
     pub tunnel_count: usize,
 
     /// Pre-shared key (hex string) used to authenticate packets.  Both sides
@@ -63,7 +61,6 @@ pub struct Config {
     pub interface: String,
 
     /// TUN interface name (e.g. "candy0").
-    #[serde(default = "default_tun_name")]
     pub tun_name: String,
 
     /// Local TUN interface IPv4 address.
@@ -73,23 +70,18 @@ pub struct Config {
     pub tun_peer_ip: Ipv4Addr,
 
     /// Netmask for the TUN interface.
-    #[serde(default = "default_tun_netmask")]
     pub tun_netmask: Ipv4Addr,
 
     /// Maximum payload size per tunnel packet (bytes, default 1380).
-    #[serde(default = "default_mtu")]
     pub mtu: usize,
 
     /// MTU for the TUN interface (clamped to `mtu`).
-    #[serde(default = "default_tun_mtu")]
     pub tun_mtu: usize,
 
     /// Channel capacity for per-tunnel queues.
-    #[serde(default = "default_channel_capacity")]
     pub channel_capacity: usize,
 
     /// Client-side port filter (TCP/UDP). When set, overrides `forward_port`.
-    #[serde(default)]
     pub forward_ports: Vec<u16>,
 
     /// Legacy single port (TCP/UDP). Used only if `forward_ports` is empty.
