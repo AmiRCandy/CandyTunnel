@@ -4,6 +4,7 @@
 //! `Config::from_file("config/client.toml")`.
 
 use std::net::Ipv4Addr;
+
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -14,7 +15,7 @@ pub enum TunnelProtocol {
 }
 
 /// Top-level configuration loaded from a TOML file.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct Config {
     /// The real (physical) IPv4 address of this node.
     pub real_ip: Ipv4Addr,
@@ -30,12 +31,13 @@ pub struct Config {
 
     /// Optional pool of spoofed IPs for rotation.  If empty, `spoofed_ip` is
     /// always used.
-    #[serde(default)]
     pub spoofed_ip_pool: Vec<Ipv4Addr>,
 
-    /// Transport protocol used for all tunnel traffic.
-    #[serde(default = "default_tunnel_protocol")]
-    pub protocol: TunnelProtocol,
+    /// Transport protocol used for packets sent by this node.
+    pub uplink_protocol: TunnelProtocol,
+
+    /// Transport protocol used for packets received by this node.
+    pub downlink_protocol: TunnelProtocol,
 
     /// UDP destination port used for the data channel.
     pub data_port: u16,
@@ -92,8 +94,47 @@ pub struct Config {
 
     /// Legacy single port (TCP/UDP). Used only if `forward_ports` is empty.
     /// Set to 0 to forward all ports.
-    #[serde(default = "default_forward_port")]
     pub forward_port: u16,
+}
+
+#[derive(Debug, Deserialize)]
+struct ConfigFile {
+    real_ip: Ipv4Addr,
+    peer_real_ip: Ipv4Addr,
+    spoofed_ip: Ipv4Addr,
+    peer_spoofed_ip: Ipv4Addr,
+    #[serde(default)]
+    spoofed_ip_pool: Vec<Ipv4Addr>,
+    #[serde(default)]
+    uplink_protocol: Option<TunnelProtocol>,
+    #[serde(default)]
+    downlink_protocol: Option<TunnelProtocol>,
+    #[serde(default)]
+    protocol: Option<TunnelProtocol>,
+    data_port: u16,
+    icmp_id: u16,
+    #[serde(default)]
+    allowed_peers: Vec<Ipv4Addr>,
+    #[serde(default = "default_tunnel_count")]
+    tunnel_count: usize,
+    pre_shared_key: String,
+    interface: String,
+    #[serde(default = "default_tun_name")]
+    tun_name: String,
+    tun_ip: Ipv4Addr,
+    tun_peer_ip: Ipv4Addr,
+    #[serde(default = "default_tun_netmask")]
+    tun_netmask: Ipv4Addr,
+    #[serde(default = "default_mtu")]
+    mtu: usize,
+    #[serde(default = "default_tun_mtu")]
+    tun_mtu: usize,
+    #[serde(default = "default_channel_capacity")]
+    channel_capacity: usize,
+    #[serde(default)]
+    forward_ports: Vec<u16>,
+    #[serde(default = "default_forward_port")]
+    forward_port: u16,
 }
 
 fn default_tunnel_count() -> usize { 4 }
@@ -110,8 +151,35 @@ impl Config {
     pub fn from_file(path: &str) -> anyhow::Result<Self> {
         let content = std::fs::read_to_string(path)
             .map_err(|e| anyhow::anyhow!("Cannot read config '{}': {}", path, e))?;
-        toml::from_str(&content)
-            .map_err(|e| anyhow::anyhow!("Invalid config '{}': {}", path, e))
+        let raw: ConfigFile = toml::from_str(&content)
+            .map_err(|e| anyhow::anyhow!("Invalid config '{}': {}", path, e))?;
+
+        let fallback_protocol = raw.protocol.unwrap_or_else(default_tunnel_protocol);
+
+        Ok(Self {
+            real_ip: raw.real_ip,
+            peer_real_ip: raw.peer_real_ip,
+            spoofed_ip: raw.spoofed_ip,
+            peer_spoofed_ip: raw.peer_spoofed_ip,
+            spoofed_ip_pool: raw.spoofed_ip_pool,
+            uplink_protocol: raw.uplink_protocol.unwrap_or(fallback_protocol),
+            downlink_protocol: raw.downlink_protocol.unwrap_or(fallback_protocol),
+            data_port: raw.data_port,
+            icmp_id: raw.icmp_id,
+            allowed_peers: raw.allowed_peers,
+            tunnel_count: raw.tunnel_count,
+            pre_shared_key: raw.pre_shared_key,
+            interface: raw.interface,
+            tun_name: raw.tun_name,
+            tun_ip: raw.tun_ip,
+            tun_peer_ip: raw.tun_peer_ip,
+            tun_netmask: raw.tun_netmask,
+            mtu: raw.mtu,
+            tun_mtu: raw.tun_mtu,
+            channel_capacity: raw.channel_capacity,
+            forward_ports: raw.forward_ports,
+            forward_port: raw.forward_port,
+        })
     }
 
     /// Returns true if `ip` is a trusted peer address.

@@ -11,7 +11,7 @@
 |---------|-------------|
 | Mutual IP spoofing | Both client and server use fake source addresses |
 | Spoofed-IP pools | Rotate source addresses per session for better evasion |
-| Data channel | Spoofed UDP with configurable port |
+| Data channel | Spoofed UDP or ICMP per direction, configurable independently |
 | Control channel | Spoofed ICMP Echo Request/Reply (looks like ping traffic) |
 | Reliable delivery | Selective Repeat ARQ with per-packet retransmission |
 | Congestion control | TCP-like AIMD: slow-start, congestion avoidance, fast retransmit, RTT estimation (RFC 6298) |
@@ -80,8 +80,11 @@ On Linux, the client automatically installs iptables NAT rules for
 | `spoofed_ip` | both | The fake source IP for outgoing packets |
 | `peer_spoofed_ip` | both | The fake source IP the peer uses |
 | `spoofed_ip_pool` | both | Optional pool of source IPs to rotate |
-| `data_port` | both | UDP port for the data channel (must match) |
-| `icmp_id` | both | ICMP echo identifier (must match) |
+| `uplink_protocol` | both | Transport used for packets sent by this node (`udp` or `icmp`) |
+| `downlink_protocol` | both | Transport used for packets received by this node (`udp` or `icmp`) |
+| `protocol` | both | Legacy single transport setting; if present, applies to both directions |
+| `data_port` | both | UDP port for the data channel (must match when using UDP) |
+| `icmp_id` | both | ICMP echo identifier (must match when using ICMP) |
 | `pre_shared_key` | both | Secret for packet authentication (must match) |
 | `allowed_peers` | both | Extra IPs to whitelist |
 | `interface` | both | Network interface (e.g. `eth0`) |
@@ -97,7 +100,7 @@ On Linux, the client automatically installs iptables NAT rules for
 | `mtu` | both | Max payload bytes per packet (default `1380`) |
 | `initial_cwnd` | both | Initial congestion window in packets (default `10`) |
 
-**Note**: Both client and server configurations must match on critical fields like `data_port`, `icmp_id`, and `pre_shared_key` for the tunnel to work properly.
+**Note**: Both client and server configurations must match on critical fields like `uplink_protocol`/`downlink_protocol`, `data_port`, `icmp_id`, and `pre_shared_key` for the tunnel to work properly. For asymmetric setups, each side's uplink must match the peer's downlink.
 **Note**: `tun_ip` and `tun_peer_ip` must be swapped between client and server.
 **Note**: The TUN tunnel forwards IPv4 packets only (IPv6 is dropped).
 
@@ -125,7 +128,7 @@ Refer to `config/client.toml` and `config/server.toml` for complete configuratio
 [Application receives response]
 ```
 
-**Control Channel**: Control packets (SYN, ACK, NACK, Heartbeat) use ICMP Echo Request/Reply messages to blend with ordinary ping traffic, making detection more difficult.
+**Control Channel**: Control packets (SYN, ACK, NACK, Heartbeat) follow the node's configured uplink/downlink transport selection. When `icmp` is used, packets are carried inside ICMP Echo Request/Reply messages to blend with ordinary ping traffic.
 
 ## ARQ & Congestion Control
 

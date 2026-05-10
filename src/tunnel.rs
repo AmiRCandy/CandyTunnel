@@ -427,7 +427,7 @@ impl TunnelManager {
         let a   = &self.0.addr;
         let enc = pkt.encode();
 
-        let out = match self.0.cfg.protocol {
+        let out = match self.0.cfg.uplink_protocol {
             TunnelProtocol::Udp => OutPacket::Udp {
                 src_ip:   a.local_spoof,
                 dst_ip:   a.peer_real,
