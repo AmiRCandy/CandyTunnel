@@ -12,7 +12,6 @@ use std::ptr;
 
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
-use tokio::io::unix::AsyncFd;
 
 #[cfg(target_os = "linux")]
 const TUN_DEVICE: &str = "/dev/net/tun";
@@ -48,7 +47,7 @@ impl Drop for TunFd {
 #[cfg(target_os = "linux")]
 pub struct TunDevice {
     name: String,
-    fd:   AsyncFd<TunFd>,
+    fd:   TunFd,
     mtu:  usize,
 }
 
@@ -71,17 +70,13 @@ impl TunDevice {
 
         let fd = open_tun()?;
         let if_name = attach_tun(fd, name)?;
-        set_nonblocking(fd)?;
 
         configure_interface(&if_name, addr, peer, netmask, mtu)
             .context("configure tun interface")?;
 
-        let fd = AsyncFd::new(TunFd { fd })
-            .context("attach tun fd to async runtime")?;
-
         Ok(Self {
             name: if_name,
-            fd,
+            fd: TunFd { fd },
             mtu,
         })
     }
@@ -92,56 +87,46 @@ impl TunDevice {
     /// Read a single IP packet from the TUN device.
     pub async fn read_packet(&self) -> Result<Bytes> {
         let mut buf = vec![0u8; self.mtu + 128];
-        loop {
-            let mut guard = self.fd.readable().await?;
-            let res = guard.try_io(|inner| {
-                let n = unsafe {
-                    libc::read(
-                        inner.as_raw_fd(),
-                        buf.as_mut_ptr() as *mut libc::c_void,
-                        buf.len(),
-                    )
-                };
-                if n < 0 {
-                    Err(io::Error::last_os_error())
-                } else {
-                    Ok(n as usize)
-                }
-            });
-
-            match res {
-                Ok(Ok(n)) => {
-                    buf.truncate(n);
-                    return Ok(Bytes::from(buf));
-                }
-                Ok(Err(e)) => return Err(e.into()),
-                Err(_would_block) => continue,
+        let fd = self.fd.as_raw_fd();
+        let (n, buf) = smol::unblock(move || {
+            let n = unsafe {
+                libc::read(
+                    fd,
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                )
+            };
+            if n < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                let mut buf = buf;
+                buf.truncate(n as usize);
+                Ok((n as usize, buf))
             }
-        }
+        })
+        .await?;
+        let _ = n;
+        Ok(Bytes::from(buf))
     }
 
     /// Write a single IP packet to the TUN device.
     pub async fn write_packet(&self, data: &[u8]) -> Result<()> {
-        let mut offset = 0;
-        while offset < data.len() {
-            let mut guard = self.fd.writable().await?;
-            let res = guard.try_io(|inner| {
+        let fd = self.fd.as_raw_fd();
+        let data = data.to_vec();
+        smol::unblock(move || {
+            let mut offset = 0;
+            while offset < data.len() {
                 let ptr = unsafe { data.as_ptr().add(offset) } as *const libc::c_void;
                 let len = data.len() - offset;
-                let n = unsafe { libc::write(inner.as_raw_fd(), ptr, len) };
+                let n = unsafe { libc::write(fd, ptr, len) };
                 if n < 0 {
-                    Err(io::Error::last_os_error())
-                } else {
-                    Ok(n as usize)
+                    return Err(io::Error::last_os_error());
                 }
-            });
-
-            match res {
-                Ok(Ok(n)) => offset += n,
-                Ok(Err(e)) => return Err(e.into()),
-                Err(_would_block) => continue,
+                offset += n as usize;
             }
-        }
+            Ok(())
+        })
+        .await?;
         Ok(())
     }
 }
@@ -176,7 +161,7 @@ impl TunDevice {
 #[cfg(target_os = "linux")]
 fn open_tun() -> Result<RawFd> {
     let path = std::ffi::CString::new(TUN_DEVICE).unwrap();
-    let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK) };
+    let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR) };
     if fd < 0 {
         return Err(io::Error::last_os_error())
             .context("open /dev/net/tun failed (CAP_NET_ADMIN required)");
