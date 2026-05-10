@@ -8,14 +8,16 @@ use std::sync::Arc;
 
 use anyhow::{bail, Result};
 use bytes::Bytes;
-use tokio::sync::{mpsc, Notify, RwLock};
+use async_channel as mpsc;
+use async_lock::RwLock;
+use event_listener::Event;
 
 use crate::tun::TunDevice;
 
 #[derive(Clone)]
 pub struct TunnelPool {
     inner: Arc<RwLock<Vec<TunnelHandle>>>,
-    ready: Arc<Notify>,
+    ready: Arc<Event>,
 }
 
 #[derive(Clone)]
@@ -28,14 +30,14 @@ impl TunnelPool {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(RwLock::new(Vec::new())),
-            ready: Arc::new(Notify::new()),
+            ready: Arc::new(Event::new()),
         }
     }
 
     pub async fn add_tunnel(&self, id: u32, tx: mpsc::Sender<Bytes>) {
         let mut guard = self.inner.write().await;
         guard.push(TunnelHandle { id, tx });
-        self.ready.notify_waiters();
+        self.ready.notify(usize::MAX);
     }
 
     pub async fn remove_tunnel(&self, id: u32) {
@@ -51,7 +53,11 @@ impl TunnelPool {
         if !self.is_empty().await {
             return;
         }
-        self.ready.notified().await;
+        let listener = self.ready.listen();
+        if !self.is_empty().await {
+            return;
+        }
+        listener.await;
     }
 
     pub async fn send_hashed(&self, mut pkt: Bytes, hash: u64) -> Result<()> {
@@ -162,24 +168,26 @@ pub fn flow_hash(meta: &PacketMeta) -> u64 {
     h
 }
 
-pub fn spawn_tun_writer(tun: Arc<TunDevice>, mut rx: mpsc::Receiver<Bytes>) {
-    tokio::spawn(async move {
-        while let Some(pkt) = rx.recv().await {
+pub fn spawn_tun_writer(tun: Arc<TunDevice>, rx: mpsc::Receiver<Bytes>) {
+    smol::spawn(async move {
+        while let Ok(pkt) = rx.recv().await {
             if let Err(e) = tun.write_packet(&pkt).await {
                 log::warn!("tun write: {}", e);
             }
         }
-    });
+    })
+    .detach();
 }
 
-pub fn spawn_tunnel_to_tun(mut app_rx: mpsc::Receiver<Bytes>, tx: mpsc::Sender<Bytes>) {
-    tokio::spawn(async move {
-        while let Some(pkt) = app_rx.recv().await {
+pub fn spawn_tunnel_to_tun(app_rx: mpsc::Receiver<Bytes>, tx: mpsc::Sender<Bytes>) {
+    smol::spawn(async move {
+        while let Ok(pkt) = app_rx.recv().await {
             if tx.send(pkt).await.is_err() {
                 break;
             }
         }
-    });
+    })
+    .detach();
 }
 
 pub async fn run_tun_reader(

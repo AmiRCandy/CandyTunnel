@@ -12,7 +12,7 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 use bytes::Bytes;
 use clap::Parser;
-use tokio::sync::mpsc;
+use async_channel as mpsc;
 
 use candy_spoof::config::Config;
 use candy_spoof::raw_socket::{RawReceiver, RawSender};
@@ -35,8 +35,11 @@ struct Args {
     log_level: Option<String>,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    smol::block_on(async_main())
+}
+
+async fn async_main() -> Result<()> {
     let args = Args::parse();
 
     // Initialise logging.
@@ -81,32 +84,34 @@ async fn main() -> Result<()> {
 
     // ── Background task: process incoming packets ─────────────────────────────
     let mgr2 = manager.clone();
-    tokio::spawn(async move {
+    smol::spawn(async move {
         loop {
-            if let Some(incoming) = receiver.recv().await {
-                // The server never initiates tunnels, so SYN packets are
-                // unexpected on the client side – just log and ignore.
-                if let Err(e) = mgr2
-                    .handle_incoming(incoming.src_ip, incoming.pkt)
-                    .await
-                {
-                    log::warn!("handle_incoming: {}", e);
-                }
+            let Some(incoming) = receiver.recv().await else {
+                break;
+            };
+            // The server never initiates tunnels, so SYN packets are
+            // unexpected on the client side – just log and ignore.
+            if let Err(e) = mgr2
+                .handle_incoming(incoming.src_ip, incoming.pkt)
+                .await
+            {
+                log::warn!("handle_incoming: {}", e);
             }
         }
-    });
+    })
+    .detach();
 
     // ── Background task: periodic housekeeping (retransmit, heartbeat) ───────
     let mgr3 = manager.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(100));
+    smol::spawn(async move {
         loop {
-            interval.tick().await;
+                smol::Timer::after(Duration::from_millis(100)).await;
             if let Err(e) = mgr3.tick().await {
                 log::warn!("tick: {}", e);
             }
         }
-    });
+    })
+    .detach();
 
     // ── Foreground: TUN + port forwarding ───────────────────────────────────
     run_tun_client(cfg, manager).await?;
@@ -146,7 +151,7 @@ async fn run_tun_client(cfg: Arc<Config>, manager: TunnelManager) -> Result<()> 
 
     let pool = TunnelPool::new();
 
-    let (net_to_tun_tx, net_to_tun_rx) = mpsc::channel::<Bytes>(cfg.channel_capacity);
+    let (net_to_tun_tx, net_to_tun_rx): (mpsc::Sender<Bytes>, mpsc::Receiver<Bytes>) = mpsc::bounded(cfg.channel_capacity);
     spawn_tun_writer(tun.clone(), net_to_tun_rx);
 
     for _ in 0..cfg.tunnel_count {

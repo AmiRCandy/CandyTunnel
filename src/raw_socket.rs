@@ -9,8 +9,8 @@
 //!   `CandyPacket`s.
 //!
 //! Both types are bridge objects between the blocking raw-socket world and the
-//! async Tokio world.  Each spawns background `std::thread`s that communicate
-//! with the Tokio task graph through `tokio::sync::mpsc` channels.
+//! async task graph.  Each spawns background `std::thread`s that communicate
+//! through `async-channel` channels.
 
 use std::net::Ipv4Addr;
 use std::os::unix::io::RawFd;
@@ -24,7 +24,7 @@ use pnet_packet::ip::IpNextHeaderProtocols;
 use pnet_packet::ipv4::{Ipv4Flags, MutableIpv4Packet};
 use pnet_packet::udp::MutableUdpPacket;
 use pnet_packet::Packet;
-use tokio::sync::mpsc;
+use async_channel as mpsc;
 
 use crate::config::TunnelProtocol;
 use crate::packet::CandyPacket;
@@ -91,14 +91,14 @@ impl RawSender {
     /// Spawn the background sender thread and return a `RawSender` handle.
     pub fn spawn() -> Result<Self> {
         let fd = create_raw_send_socket()?;
-        let (tx, mut rx) = mpsc::channel::<OutPacket>(4096);
+        let (tx, rx): (mpsc::Sender<OutPacket>, mpsc::Receiver<OutPacket>) = mpsc::bounded(4096);
 
         // Dedicated blocking sender thread. This avoids expensive per-packet
         // spawn_blocking scheduling overhead under high packet rates.
         std::thread::Builder::new()
             .name("raw-send".into())
             .spawn(move || {
-                while let Some(out) = rx.blocking_recv() {
+                while let Ok(out) = rx.recv_blocking() {
                     if let Err(e) = send_out_packet(fd, out) {
                         log::warn!("raw-send error: {}", e);
                     }
@@ -134,7 +134,7 @@ impl RawReceiver {
         icmp_id:     u16,
         allowed:     Vec<Ipv4Addr>,
     ) -> Result<Self> {
-        let (tx, rx) = mpsc::channel::<InPacket>(4096);
+        let (tx, rx): (mpsc::Sender<InPacket>, mpsc::Receiver<InPacket>) = mpsc::bounded(4096);
 
         match protocol {
             TunnelProtocol::Udp => {
@@ -166,7 +166,7 @@ impl RawReceiver {
 
     /// Await the next validated incoming packet.
     pub async fn recv(&mut self) -> Option<InPacket> {
-        self.rx.recv().await
+        self.rx.recv().await.ok()
     }
 }
 
@@ -283,7 +283,7 @@ fn udp_recv_loop(
         let payload = bytes::Bytes::copy_from_slice(&udp_data[UDP_HDR_LEN..]);
         match CandyPacket::decode(payload) {
             Ok(pkt) => {
-                let _ = tx.blocking_send(InPacket { src_ip, pkt });
+                let _ = tx.send_blocking(InPacket { src_ip, pkt });
             }
             Err(e) => log::trace!("udp decode: {}", e),
         }
@@ -330,7 +330,7 @@ fn icmp_recv_loop(
         let payload = bytes::Bytes::copy_from_slice(&icmp_data[ICMP_ECHO_HDR_LEN..]);
         match CandyPacket::decode(payload) {
             Ok(pkt) => {
-                let _ = tx.blocking_send(InPacket { src_ip, pkt });
+                let _ = tx.send_blocking(InPacket { src_ip, pkt });
             }
             Err(e) => log::trace!("icmp decode: {}", e),
         }

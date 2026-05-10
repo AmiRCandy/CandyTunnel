@@ -12,7 +12,7 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 use bytes::Bytes;
 use clap::Parser;
-use tokio::sync::mpsc;
+use async_channel as mpsc;
 
 use candy_spoof::config::Config;
 use candy_spoof::raw_socket::{RawReceiver, RawSender};
@@ -34,8 +34,11 @@ struct Args {
     log_level: Option<String>,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    smol::block_on(async_main())
+}
+
+async fn async_main() -> Result<()> {
     let args = Args::parse();
 
     let level = args.log_level.as_deref().unwrap_or("info");
@@ -90,17 +93,18 @@ async fn main() -> Result<()> {
 
     let pool = TunnelPool::new();
 
-    let (net_to_tun_tx, net_to_tun_rx) = mpsc::channel::<Bytes>(cfg.channel_capacity);
+    let (net_to_tun_tx, net_to_tun_rx): (mpsc::Sender<Bytes>, mpsc::Receiver<Bytes>) = mpsc::bounded(cfg.channel_capacity);
     spawn_tun_writer(tun.clone(), net_to_tun_rx);
 
     // TUN -> tunnel forwarding (no port filter on server).
     let tun_reader = tun.clone();
     let pool_reader = pool.clone();
-    tokio::spawn(async move {
+    smol::spawn(async move {
         if let Err(e) = run_tun_reader(tun_reader, pool_reader, &[]).await {
             log::warn!("tun reader stopped: {}", e);
         }
-    });
+    })
+    .detach();
 
     log::info!(
         "TUN {} up ({} <-> {}) mtu {}",
@@ -112,15 +116,15 @@ async fn main() -> Result<()> {
 
     // ── Periodic housekeeping ────────────────────────────────────────────────
     let mgr_tick = manager.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(100));
+    smol::spawn(async move {
         loop {
-            interval.tick().await;
+            smol::Timer::after(Duration::from_millis(100)).await;
             if let Err(e) = mgr_tick.tick().await {
                 log::warn!("tick: {}", e);
             }
         }
-    });
+    })
+    .detach();
 
     // ── Main receive loop ────────────────────────────────────────────────────
     loop {

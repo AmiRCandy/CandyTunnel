@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use async_net::{TcpListener, TcpStream};
+use futures_lite::future;
+use futures_lite::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::config::Config;
 use crate::tunnel::TunnelManager;
@@ -43,11 +44,12 @@ pub async fn run_socks5(cfg: Arc<Config>, manager: TunnelManager) -> Result<()> 
         let (stream, peer) = listener.accept().await?;
         let mgr  = manager.clone();
         let cfg2 = cfg.clone();
-        tokio::spawn(async move {
+        smol::spawn(async move {
             if let Err(e) = handle_client(stream, mgr, cfg2).await {
                 log::debug!("SOCKS5 [{}]: {}", peer, e);
             }
-        });
+        })
+        .detach();
     }
 }
 
@@ -119,7 +121,7 @@ async fn handle_client(
 
     // TCP → tunnel
     let net_tx2 = net_tx;
-    let a_to_t = tokio::spawn(async move {
+    let a_to_t = smol::spawn(async move {
         let mut buf = vec![0u8; mtu];
         loop {
             match tcp_r.read(&mut buf).await {
@@ -133,7 +135,7 @@ async fn handle_client(
     });
 
     // Tunnel → TCP
-    let t_to_a = tokio::spawn(async move {
+    let t_to_a = smol::spawn(async move {
         loop {
             match app_rx.recv().await {
                 Some(data) => {
@@ -144,10 +146,7 @@ async fn handle_client(
         }
     });
 
-    tokio::select! {
-        _ = a_to_t => {}
-        _ = t_to_a => {}
-    }
+    future::race(a_to_t, t_to_a).await;
 
     manager.close_tunnel(tunnel_id).await;
     Ok(())

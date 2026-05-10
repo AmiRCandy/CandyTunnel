@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Result};
 use bytes::Bytes;
 use dashmap::DashMap;
-use tokio::sync::{mpsc, Mutex, Notify};
+use async_channel as mpsc;
+use async_lock::Mutex;
+use event_listener::Event;
+use futures_lite::future;
 
 use crate::config::Config;
 use crate::config::TunnelProtocol;
@@ -45,7 +48,7 @@ struct Tunnel {
     last_active: Instant,
     last_heartbeat_sent: Instant,
     /// Notified when the tunnel transitions to Established.
-    established_notify: Arc<Notify>,
+    established_notify: Arc<Event>,
 }
 
 impl Tunnel {
@@ -62,7 +65,7 @@ impl Tunnel {
             app_tx,
             last_active: Instant::now(),
             last_heartbeat_sent: Instant::now(),
-            established_notify: Arc::new(Notify::new()),
+            established_notify: Arc::new(Event::new()),
         }
     }
 
@@ -72,7 +75,7 @@ impl Tunnel {
         Instant::now().duration_since(self.last_active) > timeout
     }
 
-    fn apply_syn_ack(&mut self, syn_ack: &CandyPacket) -> bool {
+    fn apply_syn_ack(&mut self, _syn_ack: &CandyPacket) -> bool {
         if self.state != TunnelState::SynSent {
             return false;
         }
@@ -109,8 +112,8 @@ pub struct PeerAddr {
 /// Inner state shared through an `Arc`.
 struct Inner {
     tunnels:               DashMap<u32, Arc<Mutex<Tunnel>>>,
-    /// Per-tunnel Notify fired when the tunnel reaches Established state.
-    established_notifiers: DashMap<u32, Arc<Notify>>,
+    /// Per-tunnel event fired when the tunnel reaches Established state.
+    established_notifiers: DashMap<u32, Arc<Event>>,
     sender:  RawSender,
     addr:    PeerAddr,
     cfg:     Arc<Config>,
@@ -143,8 +146,8 @@ impl TunnelManager {
         let syn_seq: u32 = rand::random();
 
         let cap = self.0.cfg.channel_capacity;
-        let (app_tx, app_rx) = mpsc::channel::<Bytes>(cap);
-        let (net_tx, net_rx) = mpsc::channel::<Bytes>(cap);
+        let (app_tx, app_rx): (mpsc::Sender<Bytes>, mpsc::Receiver<Bytes>) = mpsc::bounded(cap);
+        let (net_tx, net_rx): (mpsc::Sender<Bytes>, mpsc::Receiver<Bytes>) = mpsc::bounded(cap);
 
         let tunnel = Tunnel::new(
             id,
@@ -185,8 +188,8 @@ impl TunnelManager {
 
         let our_seq: u32 = rand::random();
         let cap = self.0.cfg.channel_capacity;
-        let (app_tx, app_rx) = mpsc::channel::<Bytes>(cap);
-        let (net_tx, net_rx) = mpsc::channel::<Bytes>(cap);
+        let (app_tx, app_rx): (mpsc::Sender<Bytes>, mpsc::Receiver<Bytes>) = mpsc::bounded(cap);
+        let (net_tx, net_rx): (mpsc::Sender<Bytes>, mpsc::Receiver<Bytes>) = mpsc::bounded(cap);
 
         let mut tunnel = Tunnel::new(
             id,
@@ -256,7 +259,7 @@ impl TunnelManager {
                     let notify = t.established_notify.clone();
                     drop(t);
                     // Wake any task waiting for establishment.
-                    notify.notify_waiters();
+                    notify.notify(usize::MAX);
                 }
             }
 
@@ -353,9 +356,17 @@ impl TunnelManager {
         };
         let Some(notifier) = notifier else { return false; };
 
-        let established = tokio::time::timeout(timeout, notifier.notified())
-            .await
-            .is_ok()
+        let established = future::race(
+            async {
+                notifier.listen().await;
+                true
+            },
+            async {
+                smol::Timer::after(timeout).await;
+                false
+            },
+        )
+        .await
             && self.is_established(id).await;
 
         if established {
@@ -383,12 +394,12 @@ impl TunnelManager {
     fn spawn_send_task(
         &self,
         tunnel_id:     u32,
-        mut net_rx:    mpsc::Receiver<Bytes>,
+        net_rx:    mpsc::Receiver<Bytes>,
     ) {
         let this = self.clone();
         let mtu  = self.0.cfg.mtu;
-        tokio::spawn(async move {
-            while let Some(data) = net_rx.recv().await {
+        smol::spawn(async move {
+            while let Ok(data) = net_rx.recv().await {
                 // Fragment large buffers into MTU-sized chunks.
                 let mut offset = 0;
                 while offset < data.len() {
@@ -403,7 +414,8 @@ impl TunnelManager {
                 }
             }
             log::debug!("send task for tunnel {} finished", tunnel_id);
-        });
+        })
+        .detach();
     }
 
     async fn enqueue_and_send(&self, tunnel_id: u32, payload: Bytes) -> Result<()> {
@@ -455,11 +467,12 @@ impl TunnelManager {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn server_first_data_seq_is_syn_ack_seq_plus_one() {
+    #[test]
+    fn server_first_data_seq_is_syn_ack_seq_plus_one() {
+        smol::block_on(async {
         const TID: u32 = 9;
         const OUR_SYN_ACK_SEQ: u32 = 777;
-        let (app_tx, _app_rx) = mpsc::channel::<Bytes>(1);
+        let (app_tx, _app_rx): (mpsc::Sender<Bytes>, mpsc::Receiver<Bytes>) = mpsc::bounded(1);
 
         let mut tunnel = Tunnel::new(
             TID,
@@ -471,5 +484,6 @@ mod tests {
         let first_data = tunnel.make_data_packet(Bytes::from_static(b"x"));
 
         assert_eq!(first_data.seq, syn_ack.seq.wrapping_add(1));
+        });
     }
 }
