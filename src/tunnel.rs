@@ -24,6 +24,7 @@ use crate::config::TunnelProtocol;
 use crate::packet::{CandyPacket, PacketKind};
 use crate::raw_socket::{OutPacket, RawSender};
 use crate::quic::QuicSender;
+use crate::mux_fec::MuxFecSender;
 
 const HEARTBEAT_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 const HEARTBEAT_MIN_INTERVAL: Duration = Duration::from_secs(2);
@@ -115,6 +116,7 @@ pub enum PacketSender {
     Raw {
         sender: RawSender,
         addr:   PeerAddr,
+        mux_fec: Option<MuxFecSender>,
     },
     Quic(QuicSender),
 }
@@ -444,7 +446,11 @@ impl TunnelManager {
 
     async fn tx_packet(&self, pkt: CandyPacket) -> Result<()> {
         match &self.0.sender {
-            PacketSender::Raw { sender, addr } => {
+            PacketSender::Raw { sender, addr, mux_fec } => {
+                if let Some(mux_sender) = mux_fec {
+                    return mux_sender.send(pkt).await;
+                }
+
                 let enc = pkt.encode();
                 let out = match self.0.cfg.uplink_protocol {
                     TunnelProtocol::Udp => OutPacket::Udp {

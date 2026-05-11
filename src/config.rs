@@ -7,6 +7,8 @@ use std::net::Ipv4Addr;
 
 use serde::Deserialize;
 
+use crate::mux_fec::MuxFecConfig;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TunnelProtocol {
@@ -42,6 +44,21 @@ pub struct Config {
 
     /// UDP destination port used for the data channel.
     pub data_port: u16,
+
+    /// Enable multiplexing for UDP/ICMP transports.
+    pub enable_multiplex: bool,
+
+    /// Multiplex flush interval (ms).
+    pub multiplex_flush_ms: u64,
+
+    /// Maximum payload size for multiplexed frames (bytes).
+    pub multiplex_max_payload: usize,
+
+    /// Enable XOR FEC for UDP/ICMP transports.
+    pub enable_fec: bool,
+
+    /// FEC group size (data frames per parity frame).
+    pub fec_group_size: u8,
 
     /// QUIC SNI / server name (client only).
     pub quic_server_name: String,
@@ -129,6 +146,16 @@ struct ConfigFile {
     #[serde(default)]
     protocol: Option<TunnelProtocol>,
     data_port: u16,
+    #[serde(default)]
+    enable_multiplex: bool,
+    #[serde(default = "default_multiplex_flush_ms")]
+    multiplex_flush_ms: u64,
+    #[serde(default = "default_multiplex_max_payload")]
+    multiplex_max_payload: usize,
+    #[serde(default)]
+    enable_fec: bool,
+    #[serde(default = "default_fec_group_size")]
+    fec_group_size: u8,
     #[serde(default = "default_quic_server_name")]
     quic_server_name: String,
     #[serde(default = "default_quic_cert")]
@@ -186,6 +213,9 @@ fn default_quic_idle_timeout_ms() -> u64 { 30_000 }
 fn default_quic_max_data() -> u64 { 10_000_000 }
 fn default_quic_max_stream_data() -> u64 { 1_000_000 }
 fn default_quic_max_streams_bidi() -> u64 { 64 }
+fn default_multiplex_flush_ms() -> u64 { 2 }
+fn default_multiplex_max_payload() -> usize { 1200 }
+fn default_fec_group_size() -> u8 { 4 }
 
 impl Config {
     /// Load configuration from a TOML file.
@@ -206,6 +236,11 @@ impl Config {
             uplink_protocol: raw.uplink_protocol.unwrap_or(fallback_protocol),
             downlink_protocol: raw.downlink_protocol.unwrap_or(fallback_protocol),
             data_port: raw.data_port,
+            enable_multiplex: raw.enable_multiplex,
+            multiplex_flush_ms: raw.multiplex_flush_ms,
+            multiplex_max_payload: raw.multiplex_max_payload,
+            enable_fec: raw.enable_fec,
+            fec_group_size: raw.fec_group_size,
             quic_server_name: raw.quic_server_name,
             quic_cert: raw.quic_cert,
             quic_key: raw.quic_key,
@@ -265,5 +300,15 @@ impl Config {
         ports.sort_unstable();
         ports.dedup();
         ports
+    }
+
+    pub fn mux_fec_config(&self) -> MuxFecConfig {
+        MuxFecConfig {
+            enable_multiplex: self.enable_multiplex,
+            multiplex_flush_ms: self.multiplex_flush_ms,
+            multiplex_max_payload: self.multiplex_max_payload.min(self.mtu.max(256)),
+            enable_fec: self.enable_fec,
+            fec_group_size: self.fec_group_size,
+        }
     }
 }

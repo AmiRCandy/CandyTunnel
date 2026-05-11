@@ -28,6 +28,7 @@ use async_channel as mpsc;
 
 use crate::config::TunnelProtocol;
 use crate::packet::CandyPacket;
+use crate::mux_fec::{decode_packets_from_frame, decode_payload, FecDecoder, MuxFecConfig};
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -92,6 +93,7 @@ pub struct UdpDatagram {
 /// Sends spoofed IPv4 packets using a background thread.
 ///
 /// Clone the inner `mpsc::Sender` to send packets from multiple tasks.
+#[derive(Clone)]
 pub struct RawSender {
     tx: mpsc::Sender<OutPacket>,
 }
@@ -147,6 +149,7 @@ impl RawReceiver {
         data_port:   u16,
         icmp_id:     u16,
         allowed:     Vec<Ipv4Addr>,
+        mux_fec:     MuxFecConfig,
     ) -> Result<Self> {
         let (tx, rx): (mpsc::Sender<InPacket>, mpsc::Receiver<InPacket>) = mpsc::bounded(4096);
 
@@ -155,10 +158,11 @@ impl RawReceiver {
                 let udp_fd = create_raw_recv_socket(libc::IPPROTO_UDP as libc::c_int)?;
                 let tx2      = tx;
                 let allowed2 = allowed;
+                let mux_fec2 = mux_fec.clone();
                 std::thread::Builder::new()
                     .name("raw-recv-udp".into())
                     .spawn(move || {
-                        udp_recv_loop(udp_fd, data_port, &allowed2, tx2);
+                        udp_recv_loop(udp_fd, data_port, &allowed2, tx2, mux_fec2);
                     })
                     .context("spawn udp recv thread")?;
             }
@@ -166,10 +170,11 @@ impl RawReceiver {
                 let icmp_fd = create_raw_recv_socket(libc::IPPROTO_ICMP as libc::c_int)?;
                 let tx2      = tx;
                 let allowed2 = allowed;
+                let mux_fec2 = mux_fec.clone();
                 std::thread::Builder::new()
                     .name("raw-recv-icmp".into())
                     .spawn(move || {
-                        icmp_recv_loop(icmp_fd, icmp_id, &allowed2, tx2);
+                        icmp_recv_loop(icmp_fd, icmp_id, &allowed2, tx2, mux_fec2);
                     })
                     .context("spawn icmp recv thread")?;
             }
@@ -286,8 +291,10 @@ fn udp_recv_loop(
     data_port: u16,
     allowed:   &[Ipv4Addr],
     tx:        mpsc::Sender<InPacket>,
+    mux_fec:   MuxFecConfig,
 ) {
     let mut buf = vec![0u8; 65535];
+    let mut fec_state = if mux_fec.enable_fec { Some(FecDecoder::new()) } else { None };
     loop {
         let (n, src_ip) = match raw_recvfrom(fd, &mut buf) {
             Ok(v)  => v,
@@ -318,11 +325,25 @@ fn udp_recv_loop(
             continue;
         }
         let payload = bytes::Bytes::copy_from_slice(&udp_data[UDP_HDR_LEN..]);
-        match CandyPacket::decode(payload) {
-            Ok(pkt) => {
-                let _ = tx.send_blocking(InPacket { src_ip, pkt });
+        if mux_fec.is_enabled() {
+            match decode_payload(payload) {
+                Ok(frame) => match decode_packets_from_frame(frame, fec_state.as_mut()) {
+                    Ok(pkts) => {
+                        for pkt in pkts {
+                            let _ = tx.send_blocking(InPacket { src_ip, pkt });
+                        }
+                    }
+                    Err(e) => log::trace!("udp mux decode: {}", e),
+                },
+                Err(e) => log::trace!("udp mux frame: {}", e),
             }
-            Err(e) => log::trace!("udp decode: {}", e),
+        } else {
+            match CandyPacket::decode(payload) {
+                Ok(pkt) => {
+                    let _ = tx.send_blocking(InPacket { src_ip, pkt });
+                }
+                Err(e) => log::trace!("udp decode: {}", e),
+            }
         }
     }
 }
@@ -375,8 +396,10 @@ fn icmp_recv_loop(
     icmp_id: u16,
     allowed: &[Ipv4Addr],
     tx:      mpsc::Sender<InPacket>,
+    mux_fec: MuxFecConfig,
 ) {
     let mut buf = vec![0u8; 65535];
+    let mut fec_state = if mux_fec.enable_fec { Some(FecDecoder::new()) } else { None };
     loop {
         let (n, src_ip) = match raw_recvfrom(fd, &mut buf) {
             Ok(v)  => v,
@@ -408,11 +431,25 @@ fn icmp_recv_loop(
         }
 
         let payload = bytes::Bytes::copy_from_slice(&icmp_data[ICMP_ECHO_HDR_LEN..]);
-        match CandyPacket::decode(payload) {
-            Ok(pkt) => {
-                let _ = tx.send_blocking(InPacket { src_ip, pkt });
+        if mux_fec.is_enabled() {
+            match decode_payload(payload) {
+                Ok(frame) => match decode_packets_from_frame(frame, fec_state.as_mut()) {
+                    Ok(pkts) => {
+                        for pkt in pkts {
+                            let _ = tx.send_blocking(InPacket { src_ip, pkt });
+                        }
+                    }
+                    Err(e) => log::trace!("icmp mux decode: {}", e),
+                },
+                Err(e) => log::trace!("icmp mux frame: {}", e),
             }
-            Err(e) => log::trace!("icmp decode: {}", e),
+        } else {
+            match CandyPacket::decode(payload) {
+                Ok(pkt) => {
+                    let _ = tx.send_blocking(InPacket { src_ip, pkt });
+                }
+                Err(e) => log::trace!("icmp decode: {}", e),
+            }
         }
     }
 }

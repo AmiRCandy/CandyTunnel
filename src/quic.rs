@@ -50,7 +50,8 @@ pub fn spawn_quic_client(
     let max_udp = cfg.mtu.max(1200).min(1350);
     let mut config = build_quic_config(&cfg, false, max_udp)?;
 
-    let scid = quiche::ConnectionId::from_ref(&rand::random::<[u8; 16]>()[..]);
+    let scid_seed = rand::random::<[u8; 16]>();
+    let scid = quiche::ConnectionId::from_ref(&scid_seed[..]);
     let local = SocketAddr::new(IpAddr::V4(local_spoof), cfg.data_port);
     let peer = SocketAddr::new(IpAddr::V4(cfg.peer_spoofed_ip), cfg.data_port);
     let conn = quiche::connect(
@@ -172,11 +173,10 @@ fn spawn_quic_tasks(inner: Arc<Inner>, allowed: Vec<Ipv4Addr>, is_client: bool) 
     let recv_inner = inner.clone();
     smol::spawn(async move {
         if is_client {
-            if let Ok(mut guard) = recv_inner.conn.lock().await {
-                if let Some(conn) = guard.as_mut() {
-                    if let Err(e) = flush_send_locked(conn, &recv_inner).await {
-                        log::warn!("quic initial flush: {}", e);
-                    }
+            let mut guard = recv_inner.conn.lock().await;
+            if let Some(conn) = guard.as_mut() {
+                if let Err(e) = flush_send_locked(conn, &recv_inner).await {
+                    log::warn!("quic initial flush: {}", e);
                 }
             }
         }
@@ -226,7 +226,8 @@ async fn handle_udp_datagram(inner: &Arc<Inner>, datagram: UdpDatagram) -> Resul
         let mut hdr_buf = datagram.payload.to_vec();
         let hdr = quiche::Header::from_slice(&mut hdr_buf, quiche::MAX_CONN_ID_LEN)
             .context("quic parse header")?;
-        let scid = quiche::ConnectionId::from_ref(&rand::random::<[u8; 16]>()[..]);
+        let scid_seed = rand::random::<[u8; 16]>();
+        let scid = quiche::ConnectionId::from_ref(&scid_seed[..]);
 
         let local = SocketAddr::new(IpAddr::V4(inner.local_spoof), inner.data_port);
         let peer = SocketAddr::new(IpAddr::V4(inner.peer_spoof), inner.data_port);
@@ -324,9 +325,10 @@ fn build_quic_config(cfg: &Config, is_server: bool, max_udp: usize) -> Result<qu
     let mut config = quiche::Config::new(quiche::PROTOCOL_VERSION)
         .context("quic config")?;
 
-    let alpn = encode_alpn(&cfg.quic_alpn);
+    let alpn = vec![cfg.quic_alpn.as_bytes().to_vec()];
+    let alpn_refs: Vec<&[u8]> = alpn.iter().map(|p| p.as_slice()).collect();
     config
-        .set_application_protos(&alpn)
+        .set_application_protos(&alpn_refs)
         .context("quic alpn")?;
 
     config.set_max_idle_timeout(cfg.quic_idle_timeout_ms);
@@ -351,10 +353,4 @@ fn build_quic_config(cfg: &Config, is_server: bool, max_udp: usize) -> Result<qu
     Ok(config)
 }
 
-fn encode_alpn(label: &str) -> Vec<u8> {
-    let bytes = label.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len() + 1);
-    out.push(bytes.len() as u8);
-    out.extend_from_slice(bytes);
-    out
-}
+// ALPN formatting handled in build_quic_config.

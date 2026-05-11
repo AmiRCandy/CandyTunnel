@@ -13,6 +13,7 @@
 | Spoofed-IP pools | Rotate source addresses per session for better evasion |
 | Data channel | Spoofed UDP, ICMP, or QUIC per direction, configurable independently |
 | Control channel | Spoofed ICMP Echo Request/Reply (looks like ping traffic) |
+| Multiplexing + FEC | Optional UDP/ICMP batching and XOR parity recovery |
 | TUN device + port forwarding | Kernel-level IP tunnel with port-based forwarding (TCP/UDP filter) |
 | Whitelist validation | Packets from unknown IPs are silently dropped |
 | Multiple tunnels | Configurable number of parallel independent tunnels |
@@ -86,6 +87,11 @@ On Linux, the client automatically installs iptables NAT rules for
 | `downlink_protocol` | both | Transport used for packets received by this node (`udp`, `icmp`, or `quic`) |
 | `protocol` | both | Legacy single transport setting; if present, applies to both directions |
 | `data_port` | both | UDP port for the data channel (must match when using UDP) |
+| `enable_multiplex` | both | Enable multiplexing for UDP/ICMP (default `false`) |
+| `multiplex_flush_ms` | both | Max wait before flushing a mux batch (ms) |
+| `multiplex_max_payload` | both | Max UDP/ICMP payload size for mux frames (bytes) |
+| `enable_fec` | both | Enable XOR FEC for UDP/ICMP (default `false`) |
+| `fec_group_size` | both | Data frames per parity frame (>=2) |
 | `icmp_id` | both | ICMP echo identifier (must match when using ICMP) |
 | `quic_server_name` | both | QUIC SNI/server name used by client (must match server cert) |
 | `quic_cert` | both | QUIC certificate PEM path (server only) |
@@ -111,6 +117,7 @@ On Linux, the client automatically installs iptables NAT rules for
 
 **Note**: Both client and server configurations must match on critical fields like `uplink_protocol`/`downlink_protocol`, `data_port`, `icmp_id`, and `pre_shared_key` for the tunnel to work properly. For asymmetric setups, each side's uplink must match the peer's downlink.
 **Note**: QUIC requires `uplink_protocol = "quic"` and `downlink_protocol = "quic"` on both client and server.
+**Note**: Multiplexing/FEC are applied only for UDP/ICMP transports (not QUIC).
 **Note**: `tun_ip` and `tun_peer_ip` must be swapped between client and server.
 **Note**: The TUN tunnel forwards IPv4 packets only (IPv6 is dropped).
 
@@ -153,8 +160,6 @@ Refer to `config/client.toml` and `config/server.toml` for complete configuratio
 - Increase `tunnel_count` for higher parallelism on fast links.
 - Tune `mtu` to match path MTU (`tracepath` helps).
 - Increase `channel_capacity` to absorb bursts under high load.
-- Raise `initial_cwnd` (e.g. `30`) on low-latency links to reduce slow-start
-  ramp-up time.
 - Use a `spoofed_ip_pool` of 3–5 addresses to distribute traffic patterns.
 
 ## License

@@ -67,6 +67,9 @@ async fn async_main() -> Result<()> {
     {
         bail!("quic requires both uplink_protocol and downlink_protocol = quic");
     }
+    if use_quic && cfg.mux_fec_config().is_enabled() {
+        log::warn!("mux/fec is ignored when using quic transport");
+    }
 
     let sender = RawSender::spawn()?;
 
@@ -83,6 +86,7 @@ async fn async_main() -> Result<()> {
             cfg.data_port,
             cfg.icmp_id,
             allowed,
+            cfg.mux_fec_config(),
         )?;
         let peer_addr = PeerAddr {
             local_spoof: cfg.pick_spoofed_ip(),
@@ -91,8 +95,18 @@ async fn async_main() -> Result<()> {
             icmp_id:     cfg.icmp_id,
             is_server:   true,
         };
+        let mux_fec = if cfg.mux_fec_config().is_enabled() {
+            Some(candy_spoof::mux_fec::MuxFecSender::spawn(
+                cfg.mux_fec_config(),
+                sender.clone(),
+                peer_addr.clone(),
+                cfg.uplink_protocol,
+            )?)
+        } else {
+            None
+        };
         (
-            PacketSender::Raw { sender, addr: peer_addr },
+            PacketSender::Raw { sender, addr: peer_addr, mux_fec },
             PacketReceiver::Raw(rx),
         )
     };

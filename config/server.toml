@@ -34,6 +34,13 @@ downlink_protocol = "udp"
 # UDP port for the data channel.  Must match client.
 data_port = 51820
 
+# Mux/FEC settings (UDP/ICMP only).
+enable_multiplex = false
+multiplex_flush_ms = 2
+multiplex_max_payload = 1200
+enable_fec = false
+fec_group_size = 4
+
 # ICMP echo identifier.  Must match client config.
 icmp_id = 0x4321
 
