@@ -39,20 +39,20 @@ jobs:
 
       - name: Rename binaries for upload
         run: |
-          cp target/release/client candy-spoof-client-linux-x86_64
-          cp target/release/server candy-spoof-server-linux-x86_64
+          cp target/release/client CandyTunnel-client-linux-x86_64
+          cp target/release/server CandyTunnel-server-linux-x86_64
 
       - name: Upload client artifact
         uses: actions/upload-artifact@v4
         with:
-          name: candy-spoof-client-linux-x86_64
-          path: candy-spoof-client-linux-x86_64
+          name: CandyTunnel-client-linux-x86_64
+          path: CandyTunnel-client-linux-x86_64
 
       - name: Upload server artifact
         uses: actions/upload-artifact@v4
         with:
-          name: candy-spoof-server-linux-x86_64
-          path: candy-spoof-server-linux-x86_64
+          name: CandyTunnel-server-linux-x86_64
+          path: CandyTunnel-server-linux-x86_64
 
   release:
     name: Create GitHub Release
@@ -66,12 +66,12 @@ jobs:
       - name: Download client binary
         uses: actions/download-artifact@v4
         with:
-          name: candy-spoof-client-linux-x86_64
+          name: CandyTunnel-client-linux-x86_64
 
       - name: Download server binary
         uses: actions/download-artifact@v4
         with:
-          name: candy-spoof-server-linux-x86_64
+          name: CandyTunnel-server-linux-x86_64
 
       - name: Determine release tag
         id: tag
@@ -86,20 +86,20 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.TAG }}
-          name: "Candy-Spoof ${{ steps.tag.outputs.TAG }}"
+          name: "CandyTunnel ${{ steps.tag.outputs.TAG }}"
           body: |
-            ## Candy-Spoof Release ${{ steps.tag.outputs.TAG }}
+            ## CandyTunnel Release ${{ steps.tag.outputs.TAG }}
 
             ### Downloads
             | Binary | Platform |
             |--------|----------|
-            | `candy-spoof-client-linux-x86_64` | Linux x86_64 client (TUN forwarder) |
-            | `candy-spoof-server-linux-x86_64` | Linux x86_64 server (tunnel endpoint) |
+            | `CandyTunnel-client-linux-x86_64` | Linux x86_64 client (TUN forwarder) |
+            | `CandyTunnel-server-linux-x86_64` | Linux x86_64 server (tunnel endpoint) |
 
             > **Note:** Both binaries require `CAP_NET_RAW` and `CAP_NET_ADMIN`
             > (or root) for raw sockets and TUN setup.
           files: |
-            candy-spoof-client-linux-x86_64
-            candy-spoof-server-linux-x86_64
+            CandyTunnel-client-linux-x86_64
+            CandyTunnel-server-linux-x86_64
           draft: false
           prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}

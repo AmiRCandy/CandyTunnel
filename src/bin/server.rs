@@ -1,4 +1,4 @@
-//! Candy-Spoof **server** binary.
+//! CandyTunnel **server** binary.
 //!
 //! Listens for incoming tunnel connections from clients and forwards raw IP
 //! packets to the local TUN interface.
@@ -14,18 +14,18 @@ use bytes::Bytes;
 use clap::Parser;
 use async_channel as mpsc;
 
-use candy_spoof::config::Config;
-use candy_spoof::config::TunnelProtocol;
-use candy_spoof::quic::spawn_quic_server;
-use candy_spoof::raw_socket::{RawReceiver, RawSender};
-use candy_spoof::tun::TunDevice;
-use candy_spoof::tun_bridge::{
+use CandyTunnel::config::Config;
+use CandyTunnel::config::TunnelProtocol;
+use CandyTunnel::quic::spawn_quic_server;
+use CandyTunnel::raw_socket::{RawReceiver, RawSender};
+use CandyTunnel::tun::TunDevice;
+use CandyTunnel::tun_bridge::{
     run_tun_reader, spawn_tun_writer, spawn_tunnel_to_tun, TunnelPool,
 };
-use candy_spoof::tunnel::{PacketSender, PeerAddr, TunnelManager};
+use CandyTunnel::tunnel::{PacketSender, PeerAddr, TunnelManager};
 
 #[derive(Parser, Debug)]
-#[command(name = "server", about = "Candy-Spoof server (tunnel endpoint)")]
+#[command(name = "server", about = "CandyTunnel server (tunnel endpoint)")]
 struct Args {
     /// Path to the TOML configuration file.
     #[arg(short, long, default_value = "config/server.toml")]
@@ -53,7 +53,7 @@ async fn async_main() -> Result<()> {
     }
 
     log::info!(
-        "Candy-Spoof server starting | real={} spoof={} peer={}",
+        "CandyTunnel server starting | real={} spoof={} peer={}",
         cfg.real_ip,
         cfg.spoofed_ip,
         cfg.peer_real_ip
@@ -96,7 +96,7 @@ async fn async_main() -> Result<()> {
             is_server:   true,
         };
         let mux_fec = if cfg.mux_fec_config().is_enabled() {
-            Some(candy_spoof::mux_fec::MuxFecSender::spawn(
+            Some(CandyTunnel::mux_fec::MuxFecSender::spawn(
                 cfg.mux_fec_config(),
                 sender.clone(),
                 peer_addr.clone(),
@@ -198,11 +198,11 @@ async fn async_main() -> Result<()> {
 
 enum PacketReceiver {
     Raw(RawReceiver),
-    Quic(candy_spoof::quic::QuicReceiver),
+    Quic(CandyTunnel::quic::QuicReceiver),
 }
 
 impl PacketReceiver {
-    async fn recv(&mut self) -> Option<candy_spoof::raw_socket::InPacket> {
+    async fn recv(&mut self) -> Option<CandyTunnel::raw_socket::InPacket> {
         match self {
             PacketReceiver::Raw(r) => r.recv().await,
             PacketReceiver::Quic(r) => r.recv().await,

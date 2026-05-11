@@ -1,4 +1,4 @@
-//! Configuration types for Candy-Spoof.
+//! Configuration types for CandyTunnel.
 //!
 //! Both client and server share this configuration schema. Load with
 //! `Config::from_file("config/client.toml")`.
@@ -84,7 +84,7 @@ pub struct Config {
     /// QUIC max bidirectional streams.
     pub quic_max_streams_bidi: u64,
 
-    /// ICMP echo identifier used to distinguish Candy-Spoof control packets
+    /// ICMP echo identifier used to distinguish CandyTunnel control packets
     /// from regular ping traffic.
     pub icmp_id: u16,
 
@@ -205,7 +205,7 @@ fn default_tun_netmask() -> Ipv4Addr { Ipv4Addr::new(255, 255, 255, 252) }
 fn default_tun_mtu() -> usize { default_mtu() }
 fn default_channel_capacity() -> usize { 4096 }
 fn default_forward_port() -> u16 { 0 }
-fn default_quic_server_name() -> String { "candy-spoof".to_string() }
+fn default_quic_server_name() -> String { "CandyTunnel".to_string() }
 fn default_quic_cert() -> String { "config/quic_cert.pem".to_string() }
 fn default_quic_key() -> String { "config/quic_key.pem".to_string() }
 fn default_quic_alpn() -> String { "h3".to_string() }

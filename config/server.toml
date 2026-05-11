@@ -1,4 +1,4 @@
-# Candy-Spoof – Server Configuration
+# CandyTunnel – Server Configuration
 # ─────────────────────────────────────────────────────────────────────────────
 # IP Addressing
 # ─────────────────────────────────────────────────────────────────────────────
@@ -45,7 +45,7 @@ fec_group_size = 4
 icmp_id = 0x4321
 
 # QUIC settings (used only when uplink/downlink are set to "quic").
-quic_server_name = "candy-spoof"
+quic_server_name = "CandyTunnel"
 quic_cert = "config/quic_cert.pem"
 quic_key = "config/quic_key.pem"
 quic_alpn = "h3"

@@ -1,4 +1,4 @@
-//! QUIC transport for Candy-Spoof using quiche.
+//! QUIC transport for CandyTunnel using quiche.
 //!
 //! This module transports CandyPacket payloads over a single QUIC
 //! bidirectional stream (stream ID 0) carried in spoofed UDP packets.

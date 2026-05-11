@@ -40,7 +40,7 @@ impl PortForwardGuard {
             log::warn!("rp_filter update failed for {}: {}", cfg.tun_name, e);
         }
 
-        let chain = format!("CANDY_SPOOF_{}", std::process::id());
+        let chain = format!("CandyTunnel_{}", std::process::id());
         ensure_chain(&chain)?;
         install_rules(&chain, cfg, &ports)?;
 

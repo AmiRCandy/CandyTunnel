@@ -1,9 +1,9 @@
-# Candy-Spoof
+# CandyTunnel
 
 > **⚠️ EDUCATIONAL PURPOSES ONLY**
 > This software is provided for educational, research, and authorized security testing purposes only. Users are responsible for ensuring compliance with all applicable laws and regulations in their jurisdiction. Unauthorized use of IP spoofing may be illegal and unethical. The authors assume no liability for misuse of this software.
 
-**Candy-Spoof** is a bidirectional IP spoofing tunnel designed for use in heavily censored networks. Both the client and server forge their source IP addresses, making traffic analysis and blocking significantly harder.
+**CandyTunnel** is a bidirectional IP spoofing tunnel designed for use in heavily censored networks. Both the client and server forge their source IP addresses, making traffic analysis and blocking significantly harder.
 
 ## Features
 
@@ -130,7 +130,7 @@ Refer to `config/client.toml` and `config/server.toml` for complete configuratio
      │  IP (TCP/UDP/ICMP/...) → tun_peer_ip:forward_ports
      ▼
 [TUN Interface – candy0]
-     │  Candy-Spoof data
+     │  CandyTunnel data
      ▼
 [Raw UDP – src=spoofed_client_ip  dst=real_server_ip]
 ─── censored network ──────────────────────────────────
