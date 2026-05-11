@@ -137,11 +137,17 @@ impl QuicSender {
                 return Err(anyhow!("quic connection not established yet"));
             };
 
+            if !conn.is_established() {
+                drop(guard);
+                smol::Timer::after(Duration::from_millis(10)).await;
+                continue;
+            }
+
             match conn.stream_send(STREAM_ID, &data[offset..], false) {
                 Ok(n) => offset += n,
-                Err(quiche::Error::Done) => {
+                Err(quiche::Error::Done) | Err(quiche::Error::StreamLimit) => {
                     drop(guard);
-                    smol::Timer::after(Duration::from_millis(2)).await;
+                    smol::Timer::after(Duration::from_millis(5)).await;
                     continue;
                 }
                 Err(e) => return Err(anyhow!("quic stream_send: {e}")),
