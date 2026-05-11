@@ -11,10 +11,8 @@
 |---------|-------------|
 | Mutual IP spoofing | Both client and server use fake source addresses |
 | Spoofed-IP pools | Rotate source addresses per session for better evasion |
-| Data channel | Spoofed UDP or ICMP per direction, configurable independently |
+| Data channel | Spoofed UDP, ICMP, or QUIC per direction, configurable independently |
 | Control channel | Spoofed ICMP Echo Request/Reply (looks like ping traffic) |
-| Reliable delivery | Selective Repeat ARQ with per-packet retransmission |
-| Congestion control | TCP-like AIMD: slow-start, congestion avoidance, fast retransmit, RTT estimation (RFC 6298) |
 | TUN device + port forwarding | Kernel-level IP tunnel with port-based forwarding (TCP/UDP filter) |
 | Whitelist validation | Packets from unknown IPs are silently dropped |
 | Multiple tunnels | Configurable number of parallel independent tunnels |
@@ -48,6 +46,10 @@ Start the server with the configuration file:
 sudo ./target/release/server --config config/server.toml
 ```
 
+If you use `quic` transport, generate a TLS certificate/key and point
+`quic_cert`/`quic_key` to the PEM files (defaults: `config/quic_cert.pem`
+and `config/quic_key.pem`).
+
 Or during development:
 
 ```bash
@@ -80,11 +82,19 @@ On Linux, the client automatically installs iptables NAT rules for
 | `spoofed_ip` | both | The fake source IP for outgoing packets |
 | `peer_spoofed_ip` | both | The fake source IP the peer uses |
 | `spoofed_ip_pool` | both | Optional pool of source IPs to rotate |
-| `uplink_protocol` | both | Transport used for packets sent by this node (`udp` or `icmp`) |
-| `downlink_protocol` | both | Transport used for packets received by this node (`udp` or `icmp`) |
+| `uplink_protocol` | both | Transport used for packets sent by this node (`udp`, `icmp`, or `quic`) |
+| `downlink_protocol` | both | Transport used for packets received by this node (`udp`, `icmp`, or `quic`) |
 | `protocol` | both | Legacy single transport setting; if present, applies to both directions |
 | `data_port` | both | UDP port for the data channel (must match when using UDP) |
 | `icmp_id` | both | ICMP echo identifier (must match when using ICMP) |
+| `quic_server_name` | both | QUIC SNI/server name used by client (must match server cert) |
+| `quic_cert` | both | QUIC certificate PEM path (server only) |
+| `quic_key` | both | QUIC private key PEM path (server only) |
+| `quic_alpn` | both | QUIC ALPN label (default `h3`) |
+| `quic_idle_timeout_ms` | both | QUIC idle timeout in milliseconds |
+| `quic_max_data` | both | QUIC max connection data (bytes) |
+| `quic_max_stream_data` | both | QUIC max stream data per stream (bytes) |
+| `quic_max_streams_bidi` | both | QUIC max bidirectional streams |
 | `pre_shared_key` | both | Secret for packet authentication (must match) |
 | `allowed_peers` | both | Extra IPs to whitelist |
 | `interface` | both | Network interface (e.g. `eth0`) |
@@ -98,9 +108,9 @@ On Linux, the client automatically installs iptables NAT rules for
 | `forward_port` | client | Legacy single port (used only if `forward_ports` empty) |
 | `tunnel_count` | both | Number of parallel tunnels (default `4`) |
 | `mtu` | both | Max payload bytes per packet (default `1380`) |
-| `initial_cwnd` | both | Initial congestion window in packets (default `10`) |
 
 **Note**: Both client and server configurations must match on critical fields like `uplink_protocol`/`downlink_protocol`, `data_port`, `icmp_id`, and `pre_shared_key` for the tunnel to work properly. For asymmetric setups, each side's uplink must match the peer's downlink.
+**Note**: QUIC requires `uplink_protocol = "quic"` and `downlink_protocol = "quic"` on both client and server.
 **Note**: `tun_ip` and `tun_peer_ip` must be swapped between client and server.
 **Note**: The TUN tunnel forwards IPv4 packets only (IPv6 is dropped).
 
@@ -113,7 +123,7 @@ Refer to `config/client.toml` and `config/server.toml` for complete configuratio
      │  IP (TCP/UDP/ICMP/...) → tun_peer_ip:forward_ports
      ▼
 [TUN Interface – candy0]
-     │  Candy-Spoof data (ARQ + CC)
+     │  Candy-Spoof data
      ▼
 [Raw UDP – src=spoofed_client_ip  dst=real_server_ip]
 ─── censored network ──────────────────────────────────
@@ -128,17 +138,7 @@ Refer to `config/client.toml` and `config/server.toml` for complete configuratio
 [Application receives response]
 ```
 
-**Control Channel**: Control packets (SYN, ACK, NACK, Heartbeat) follow the node's configured uplink/downlink transport selection. When `icmp` is used, packets are carried inside ICMP Echo Request/Reply messages to blend with ordinary ping traffic.
-
-## ARQ & Congestion Control
-
-- **Selective Repeat ARQ** – only missing packets retransmitted; out-of-order
-  packets buffered until gap is filled.
-- **Slow-start** – window grows exponentially from `initial_cwnd` until `ssthresh`.
-- **Congestion avoidance** – additive increase of ~+1 per RTT.
-- **Fast retransmit** – triggered on 3 duplicate ACKs; window halved.
-- **Timeout** – window reset to 1, exponential RTO back-off (up to 60 s).
-- **RTT estimation** – Jacobson/Karels algorithm (RFC 6298).
+**Control Channel**: Control packets (SYN, ACK, NACK, Heartbeat) follow the node's configured uplink/downlink transport selection. When `icmp` is used, packets are carried inside ICMP Echo Request/Reply messages to blend with ordinary ping traffic. When `quic` is used, control and data packets are framed and carried inside a single QUIC stream on spoofed UDP (using Cloudflare quiche).
 
 ## Security Considerations
 

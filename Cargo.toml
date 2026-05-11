@@ -50,6 +50,9 @@ rand = "0.8"
 # Byte manipulation
 bytes = "1"
 
+# QUIC transport (spoofed UDP)
+quiche = "0.20"
+
 # Concurrent maps
 dashmap = "6"
 

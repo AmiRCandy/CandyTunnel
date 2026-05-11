@@ -15,12 +15,14 @@ use clap::Parser;
 use async_channel as mpsc;
 
 use candy_spoof::config::Config;
+use candy_spoof::config::TunnelProtocol;
+use candy_spoof::quic::spawn_quic_server;
 use candy_spoof::raw_socket::{RawReceiver, RawSender};
 use candy_spoof::tun::TunDevice;
 use candy_spoof::tun_bridge::{
     run_tun_reader, spawn_tun_writer, spawn_tunnel_to_tun, TunnelPool,
 };
-use candy_spoof::tunnel::{PeerAddr, TunnelManager};
+use candy_spoof::tunnel::{PacketSender, PeerAddr, TunnelManager};
 
 #[derive(Parser, Debug)]
 #[command(name = "server", about = "Candy-Spoof server (tunnel endpoint)")]
@@ -57,26 +59,45 @@ async fn async_main() -> Result<()> {
         cfg.peer_real_ip
     );
 
+    let use_quic = cfg.uplink_protocol == TunnelProtocol::Quic
+        || cfg.downlink_protocol == TunnelProtocol::Quic;
+    if use_quic
+        && (cfg.uplink_protocol != TunnelProtocol::Quic
+            || cfg.downlink_protocol != TunnelProtocol::Quic)
+    {
+        bail!("quic requires both uplink_protocol and downlink_protocol = quic");
+    }
+
     let sender = RawSender::spawn()?;
 
     let mut allowed = cfg.allowed_peers.clone();
     allowed.push(cfg.peer_real_ip);
     allowed.push(cfg.peer_spoofed_ip);
-    let mut receiver = RawReceiver::spawn(
-        cfg.downlink_protocol,
-        cfg.data_port,
-        cfg.icmp_id,
-        allowed,
-    )?;
 
-    let peer_addr = PeerAddr {
-        local_spoof: cfg.pick_spoofed_ip(),
-        peer_real:   cfg.peer_real_ip,
-        data_port:   cfg.data_port,
-        icmp_id:     cfg.icmp_id,
-        is_server:   true,
+    let (packet_sender, mut receiver) = if use_quic {
+        let (qs, qr) = spawn_quic_server(sender, cfg.clone(), allowed)?;
+        (PacketSender::Quic(qs), PacketReceiver::Quic(qr))
+    } else {
+        let rx = RawReceiver::spawn(
+            cfg.downlink_protocol,
+            cfg.data_port,
+            cfg.icmp_id,
+            allowed,
+        )?;
+        let peer_addr = PeerAddr {
+            local_spoof: cfg.pick_spoofed_ip(),
+            peer_real:   cfg.peer_real_ip,
+            data_port:   cfg.data_port,
+            icmp_id:     cfg.icmp_id,
+            is_server:   true,
+        };
+        (
+            PacketSender::Raw { sender, addr: peer_addr },
+            PacketReceiver::Raw(rx),
+        )
     };
-    let manager = TunnelManager::new(sender, peer_addr, cfg.clone());
+
+    let manager = TunnelManager::new(packet_sender, cfg.clone());
 
     let tun_mtu = if cfg.tun_mtu == 0 { cfg.mtu } else { cfg.tun_mtu.min(cfg.mtu) };
     if cfg.tun_mtu > cfg.mtu {
@@ -159,4 +180,18 @@ async fn async_main() -> Result<()> {
     }
 
     Ok(())
+}
+
+enum PacketReceiver {
+    Raw(RawReceiver),
+    Quic(candy_spoof::quic::QuicReceiver),
+}
+
+impl PacketReceiver {
+    async fn recv(&mut self) -> Option<candy_spoof::raw_socket::InPacket> {
+        match self {
+            PacketReceiver::Raw(r) => r.recv().await,
+            PacketReceiver::Quic(r) => r.recv().await,
+        }
+    }
 }

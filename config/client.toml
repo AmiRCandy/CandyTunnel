@@ -27,9 +27,11 @@ peer_spoofed_ip = "1.2.3.4"
 # ─────────────────────────────────────────────────────────────────────────────
 
 # Transport protocol used for packets sent by this client.
+# Options: "udp", "icmp", "quic"
 uplink_protocol = "udp"
 
 # Transport protocol used for packets received by this client.
+# Options: "udp", "icmp", "quic"
 downlink_protocol = "udp"
 
 # UDP port for the data channel.  Must match server.
@@ -38,6 +40,16 @@ data_port = 51820
 # ICMP echo identifier for the control channel.  Pick a random 16-bit value;
 # must match the server config.
 icmp_id = 0x4321
+
+# QUIC settings (used only when uplink/downlink are set to "quic").
+quic_server_name = "candy-spoof"
+quic_cert = "config/quic_cert.pem"
+quic_key = "config/quic_key.pem"
+quic_alpn = "h3"
+quic_idle_timeout_ms = 30000
+quic_max_data = 10000000
+quic_max_stream_data = 1000000
+quic_max_streams_bidi = 64
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Security

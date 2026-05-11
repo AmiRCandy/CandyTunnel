@@ -12,6 +12,7 @@ use serde::Deserialize;
 pub enum TunnelProtocol {
     Udp,
     Icmp,
+    Quic,
 }
 
 /// Top-level configuration loaded from a TOML file.
@@ -41,6 +42,30 @@ pub struct Config {
 
     /// UDP destination port used for the data channel.
     pub data_port: u16,
+
+    /// QUIC SNI / server name (client only).
+    pub quic_server_name: String,
+
+    /// QUIC certificate (PEM) path (server only).
+    pub quic_cert: String,
+
+    /// QUIC private key (PEM) path (server only).
+    pub quic_key: String,
+
+    /// QUIC ALPN label (e.g. "h3").
+    pub quic_alpn: String,
+
+    /// QUIC idle timeout (ms).
+    pub quic_idle_timeout_ms: u64,
+
+    /// QUIC max connection data (bytes).
+    pub quic_max_data: u64,
+
+    /// QUIC max stream data per stream (bytes).
+    pub quic_max_stream_data: u64,
+
+    /// QUIC max bidirectional streams.
+    pub quic_max_streams_bidi: u64,
 
     /// ICMP echo identifier used to distinguish Candy-Spoof control packets
     /// from regular ping traffic.
@@ -104,6 +129,22 @@ struct ConfigFile {
     #[serde(default)]
     protocol: Option<TunnelProtocol>,
     data_port: u16,
+    #[serde(default = "default_quic_server_name")]
+    quic_server_name: String,
+    #[serde(default = "default_quic_cert")]
+    quic_cert: String,
+    #[serde(default = "default_quic_key")]
+    quic_key: String,
+    #[serde(default = "default_quic_alpn")]
+    quic_alpn: String,
+    #[serde(default = "default_quic_idle_timeout_ms")]
+    quic_idle_timeout_ms: u64,
+    #[serde(default = "default_quic_max_data")]
+    quic_max_data: u64,
+    #[serde(default = "default_quic_max_stream_data")]
+    quic_max_stream_data: u64,
+    #[serde(default = "default_quic_max_streams_bidi")]
+    quic_max_streams_bidi: u64,
     icmp_id: u16,
     #[serde(default)]
     allowed_peers: Vec<Ipv4Addr>,
@@ -137,6 +178,14 @@ fn default_tun_netmask() -> Ipv4Addr { Ipv4Addr::new(255, 255, 255, 252) }
 fn default_tun_mtu() -> usize { default_mtu() }
 fn default_channel_capacity() -> usize { 4096 }
 fn default_forward_port() -> u16 { 0 }
+fn default_quic_server_name() -> String { "candy-spoof".to_string() }
+fn default_quic_cert() -> String { "config/quic_cert.pem".to_string() }
+fn default_quic_key() -> String { "config/quic_key.pem".to_string() }
+fn default_quic_alpn() -> String { "h3".to_string() }
+fn default_quic_idle_timeout_ms() -> u64 { 30_000 }
+fn default_quic_max_data() -> u64 { 10_000_000 }
+fn default_quic_max_stream_data() -> u64 { 1_000_000 }
+fn default_quic_max_streams_bidi() -> u64 { 64 }
 
 impl Config {
     /// Load configuration from a TOML file.
@@ -157,6 +206,14 @@ impl Config {
             uplink_protocol: raw.uplink_protocol.unwrap_or(fallback_protocol),
             downlink_protocol: raw.downlink_protocol.unwrap_or(fallback_protocol),
             data_port: raw.data_port,
+            quic_server_name: raw.quic_server_name,
+            quic_cert: raw.quic_cert,
+            quic_key: raw.quic_key,
+            quic_alpn: raw.quic_alpn,
+            quic_idle_timeout_ms: raw.quic_idle_timeout_ms,
+            quic_max_data: raw.quic_max_data,
+            quic_max_stream_data: raw.quic_max_stream_data,
+            quic_max_streams_bidi: raw.quic_max_streams_bidi,
             icmp_id: raw.icmp_id,
             allowed_peers: raw.allowed_peers,
             tunnel_count: raw.tunnel_count,

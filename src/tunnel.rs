@@ -23,6 +23,7 @@ use crate::config::Config;
 use crate::config::TunnelProtocol;
 use crate::packet::{CandyPacket, PacketKind};
 use crate::raw_socket::{OutPacket, RawSender};
+use crate::quic::QuicSender;
 
 const HEARTBEAT_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 const HEARTBEAT_MIN_INTERVAL: Duration = Duration::from_secs(2);
@@ -110,12 +111,19 @@ pub struct PeerAddr {
 // ── TunnelManager ─────────────────────────────────────────────────────────────
 
 /// Inner state shared through an `Arc`.
+pub enum PacketSender {
+    Raw {
+        sender: RawSender,
+        addr:   PeerAddr,
+    },
+    Quic(QuicSender),
+}
+
 struct Inner {
     tunnels:               DashMap<u32, Arc<Mutex<Tunnel>>>,
     /// Per-tunnel event fired when the tunnel reaches Established state.
     established_notifiers: DashMap<u32, Arc<Event>>,
-    sender:  RawSender,
-    addr:    PeerAddr,
+    sender:  PacketSender,
     cfg:     Arc<Config>,
 }
 
@@ -124,12 +132,11 @@ struct Inner {
 pub struct TunnelManager(Arc<Inner>);
 
 impl TunnelManager {
-    pub fn new(sender: RawSender, addr: PeerAddr, cfg: Arc<Config>) -> Self {
+    pub fn new(sender: PacketSender, cfg: Arc<Config>) -> Self {
         Self(Arc::new(Inner {
             tunnels:               DashMap::new(),
             established_notifiers: DashMap::new(),
             sender,
-            addr,
             cfg,
         }))
     }
@@ -436,30 +443,35 @@ impl TunnelManager {
     async fn tx_data(&self, pkt: CandyPacket) -> Result<()> { self.tx_packet(pkt).await }
 
     async fn tx_packet(&self, pkt: CandyPacket) -> Result<()> {
-        let a   = &self.0.addr;
-        let enc = pkt.encode();
-
-        let out = match self.0.cfg.uplink_protocol {
-            TunnelProtocol::Udp => OutPacket::Udp {
-                src_ip:   a.local_spoof,
-                dst_ip:   a.peer_real,
-                src_port: a.data_port,
-                dst_port: a.data_port,
-                payload:  enc,
-            },
-            TunnelProtocol::Icmp => {
-                let seq = (pkt.seq & 0xffff) as u16;
-                OutPacket::Icmp {
-                    src_ip:  a.local_spoof,
-                    dst_ip:  a.peer_real,
-                    id:      a.icmp_id,
-                    seq,
-                    payload: enc,
-                }
+        match &self.0.sender {
+            PacketSender::Raw { sender, addr } => {
+                let enc = pkt.encode();
+                let out = match self.0.cfg.uplink_protocol {
+                    TunnelProtocol::Udp => OutPacket::Udp {
+                        src_ip:   addr.local_spoof,
+                        dst_ip:   addr.peer_real,
+                        src_port: addr.data_port,
+                        dst_port: addr.data_port,
+                        payload:  enc,
+                    },
+                    TunnelProtocol::Icmp => {
+                        let seq = (pkt.seq & 0xffff) as u16;
+                        OutPacket::Icmp {
+                            src_ip:  addr.local_spoof,
+                            dst_ip:  addr.peer_real,
+                            id:      addr.icmp_id,
+                            seq,
+                            payload: enc,
+                        }
+                    }
+                    TunnelProtocol::Quic => {
+                        return Err(anyhow!("quic sender used with raw transport"));
+                    }
+                };
+                sender.send(out).await
             }
-        };
-
-        self.0.sender.send(out).await
+            PacketSender::Quic(sender) => sender.send(pkt).await,
+        }
     }
 }
 

@@ -15,7 +15,7 @@
 use std::net::Ipv4Addr;
 use std::os::unix::io::RawFd;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use bytes::Bytes;
 use pnet_packet::icmp::{
     echo_request::MutableEchoRequestPacket, IcmpCode, IcmpPacket, IcmpTypes,
@@ -78,6 +78,15 @@ pub struct InPacket {
     pub pkt:    CandyPacket,
 }
 
+/// A raw UDP datagram (payload only) received from a spoofed packet.
+#[derive(Debug)]
+pub struct UdpDatagram {
+    pub src_ip:   Ipv4Addr,
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub payload:  Bytes,
+}
+
 // ── RawSender ────────────────────────────────────────────────────────────────
 
 /// Sends spoofed IPv4 packets using a background thread.
@@ -123,6 +132,11 @@ pub struct RawReceiver {
     rx: mpsc::Receiver<InPacket>,
 }
 
+/// Receives raw UDP payloads without CandyPacket decoding.
+pub struct RawUdpReceiver {
+    rx: mpsc::Receiver<UdpDatagram>,
+}
+
 impl RawReceiver {
     /// Spawn background threads for reception and return a `RawReceiver`.
     ///
@@ -159,6 +173,9 @@ impl RawReceiver {
                     })
                     .context("spawn icmp recv thread")?;
             }
+            TunnelProtocol::Quic => {
+                bail!("raw receiver does not support quic");
+            }
         }
 
         Ok(Self { rx })
@@ -166,6 +183,26 @@ impl RawReceiver {
 
     /// Await the next validated incoming packet.
     pub async fn recv(&mut self) -> Option<InPacket> {
+        self.rx.recv().await.ok()
+    }
+}
+
+impl RawUdpReceiver {
+    /// Spawn background thread for UDP payload reception.
+    pub fn spawn(data_port: u16, allowed: Vec<Ipv4Addr>) -> Result<Self> {
+        let (tx, rx): (mpsc::Sender<UdpDatagram>, mpsc::Receiver<UdpDatagram>) = mpsc::bounded(4096);
+        let udp_fd = create_raw_recv_socket(libc::IPPROTO_UDP as libc::c_int)?;
+        std::thread::Builder::new()
+            .name("raw-recv-udp-raw".into())
+            .spawn(move || {
+                udp_payload_loop(udp_fd, data_port, &allowed, tx);
+            })
+            .context("spawn udp raw recv thread")?;
+
+        Ok(Self { rx })
+    }
+
+    pub async fn recv(&mut self) -> Option<UdpDatagram> {
         self.rx.recv().await.ok()
     }
 }
@@ -287,6 +324,49 @@ fn udp_recv_loop(
             }
             Err(e) => log::trace!("udp decode: {}", e),
         }
+    }
+}
+
+fn udp_payload_loop(
+    fd:        RawFd,
+    data_port: u16,
+    allowed:   &[Ipv4Addr],
+    tx:        mpsc::Sender<UdpDatagram>,
+) {
+    let mut buf = vec![0u8; 65535];
+    loop {
+        let (n, src_ip) = match raw_recvfrom(fd, &mut buf) {
+            Ok(v)  => v,
+            Err(e) => { log::warn!("udp recvfrom: {}", e); continue; }
+        };
+        let data = &buf[..n];
+
+        if !is_allowed(src_ip, allowed) {
+            continue;
+        }
+
+        let ihl = ((data[0] & 0x0f) as usize) * 4;
+        if data.len() < ihl + UDP_HDR_LEN {
+            continue;
+        }
+        let udp_data = &data[ihl..];
+
+        let src_port = u16::from_be_bytes([udp_data[0], udp_data[1]]);
+        let dst_port = u16::from_be_bytes([udp_data[2], udp_data[3]]);
+        if dst_port != data_port {
+            continue;
+        }
+
+        if udp_data.len() < UDP_HDR_LEN {
+            continue;
+        }
+        let payload = bytes::Bytes::copy_from_slice(&udp_data[UDP_HDR_LEN..]);
+        let _ = tx.send_blocking(UdpDatagram {
+            src_ip,
+            src_port,
+            dst_port,
+            payload,
+        });
     }
 }
 
