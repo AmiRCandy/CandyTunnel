@@ -3,6 +3,9 @@
 # IP Addressing
 # ─────────────────────────────────────────────────────────────────────────────
 
+# Role for unified binary (client or server).
+role = "server"
+
 # The real IPv4 address of this server.
 real_ip        = "203.0.113.1"
 

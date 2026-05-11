@@ -34,6 +34,7 @@ cargo build --release
 ```
 
 The compiled binaries will be available at:
+- Unified: `target/release/candy-tunnel`
 - Client: `target/release/client`
 - Server: `target/release/server`
 
@@ -44,7 +45,7 @@ The compiled binaries will be available at:
 Start the server with the configuration file:
 
 ```bash
-sudo ./target/release/server --config config/server.toml
+sudo ./target/release/candy-tunnel --config config/server.toml
 ```
 
 If you use `quic` transport, generate a TLS certificate/key and point
@@ -54,7 +55,7 @@ and `config/quic_key.pem`).
 Or during development:
 
 ```bash
-sudo cargo run --bin server -- --config config/server.toml
+sudo cargo run --bin candy-tunnel -- --config config/server.toml
 ```
 
 ### Running the Client
@@ -62,7 +63,7 @@ sudo cargo run --bin server -- --config config/server.toml
 Start the client with the configuration file:
 
 ```bash
-sudo ./target/release/client --config config/client.toml
+sudo ./target/release/candy-tunnel --config config/client.toml
 ```
 The client creates a TUN interface (see `tun_name`). Send traffic to the
 server-side TUN address (`tun_peer_ip`) and chosen `forward_ports` to have it
@@ -78,6 +79,7 @@ On Linux, the client automatically installs iptables NAT rules for
 
 | Field | Where | Description |
 |-------|-------|-------------|
+| `role` | both | `client` or `server` when using `candy-tunnel` |
 | `real_ip` | both | Your machine's actual IPv4 address |
 | `peer_real_ip` | both | The peer's actual IPv4 address |
 | `spoofed_ip` | both | The fake source IP for outgoing packets |

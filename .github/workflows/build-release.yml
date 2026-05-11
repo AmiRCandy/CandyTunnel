@@ -41,6 +41,7 @@ jobs:
         run: |
           cp target/release/client CandyTunnel-client-linux-x86_64
           cp target/release/server CandyTunnel-server-linux-x86_64
+          cp target/release/candy-tunnel CandyTunnel-unified-linux-x86_64
 
       - name: Upload client artifact
         uses: actions/upload-artifact@v4
@@ -53,6 +54,12 @@ jobs:
         with:
           name: CandyTunnel-server-linux-x86_64
           path: CandyTunnel-server-linux-x86_64
+
+      - name: Upload unified artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CandyTunnel-unified-linux-x86_64
+          path: CandyTunnel-unified-linux-x86_64
 
   release:
     name: Create GitHub Release
@@ -72,6 +79,11 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: CandyTunnel-server-linux-x86_64
+
+      - name: Download unified binary
+        uses: actions/download-artifact@v4
+        with:
+          name: CandyTunnel-unified-linux-x86_64
 
       - name: Determine release tag
         id: tag
@@ -93,12 +105,14 @@ jobs:
             ### Downloads
             | Binary | Platform |
             |--------|----------|
+            | `CandyTunnel-unified-linux-x86_64` | Linux x86_64 unified client/server |
             | `CandyTunnel-client-linux-x86_64` | Linux x86_64 client (TUN forwarder) |
             | `CandyTunnel-server-linux-x86_64` | Linux x86_64 server (tunnel endpoint) |
 
             > **Note:** Both binaries require `CAP_NET_RAW` and `CAP_NET_ADMIN`
             > (or root) for raw sockets and TUN setup.
           files: |
+            CandyTunnel-unified-linux-x86_64
             CandyTunnel-client-linux-x86_64
             CandyTunnel-server-linux-x86_64
           draft: false

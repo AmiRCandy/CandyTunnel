@@ -17,9 +17,18 @@ pub enum TunnelProtocol {
     Quic,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TunnelRole {
+    Client,
+    Server,
+}
+
 /// Top-level configuration loaded from a TOML file.
 #[derive(Debug, Clone)]
 pub struct Config {
+    /// Whether this configuration is for client or server.
+    pub role: TunnelRole,
     /// The real (physical) IPv4 address of this node.
     pub real_ip: Ipv4Addr,
 
@@ -133,6 +142,8 @@ pub struct Config {
 
 #[derive(Debug, Deserialize)]
 struct ConfigFile {
+    #[serde(default = "default_tunnel_role")]
+    role: TunnelRole,
     real_ip: Ipv4Addr,
     peer_real_ip: Ipv4Addr,
     spoofed_ip: Ipv4Addr,
@@ -200,6 +211,7 @@ struct ConfigFile {
 fn default_tunnel_count() -> usize { 4 }
 fn default_mtu() -> usize { 1380 }
 fn default_tunnel_protocol() -> TunnelProtocol { TunnelProtocol::Udp }
+fn default_tunnel_role() -> TunnelRole { TunnelRole::Client }
 fn default_tun_name() -> String { "candy0".to_string() }
 fn default_tun_netmask() -> Ipv4Addr { Ipv4Addr::new(255, 255, 255, 252) }
 fn default_tun_mtu() -> usize { default_mtu() }
@@ -228,6 +240,7 @@ impl Config {
         let fallback_protocol = raw.protocol.unwrap_or_else(default_tunnel_protocol);
 
         Ok(Self {
+            role: raw.role,
             real_ip: raw.real_ip,
             peer_real_ip: raw.peer_real_ip,
             spoofed_ip: raw.spoofed_ip,

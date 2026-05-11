@@ -3,6 +3,9 @@
 # IP Addressing
 # ─────────────────────────────────────────────────────────────────────────────
 
+# Role for unified binary (client or server).
+role = "client"
+
 # The real IPv4 address of this machine (used as routing destination, not
 # as the source of tunnel packets).
 real_ip        = "10.0.0.1"
