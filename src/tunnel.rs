@@ -442,7 +442,6 @@ impl TunnelManager {
     }
 
     async fn tx_control(&self, pkt: CandyPacket) -> Result<()> { self.tx_packet(pkt).await }
-    async fn tx_data(&self, pkt: CandyPacket) -> Result<()> { self.tx_packet(pkt).await }
 
     async fn tx_packet(&self, pkt: CandyPacket) -> Result<()> {
         match &self.0.sender {

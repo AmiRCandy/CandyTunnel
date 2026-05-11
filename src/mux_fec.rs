@@ -48,7 +48,7 @@ impl MuxFecConfig {
 }
 
 #[derive(Debug)]
-struct DataFrame {
+pub(crate) struct DataFrame {
     group_id: u32,
     group_size: u8,
     index: u8,
@@ -57,7 +57,7 @@ struct DataFrame {
 }
 
 #[derive(Debug)]
-struct ParityFrame {
+pub(crate) struct ParityFrame {
     group_id: u32,
     group_size: u8,
     lengths: Vec<u16>,
@@ -65,7 +65,7 @@ struct ParityFrame {
 }
 
 #[derive(Debug)]
-enum WireFrame {
+pub(crate) enum WireFrame {
     Data(DataFrame),
     Parity(ParityFrame),
 }
@@ -91,7 +91,7 @@ impl FecDecoder {
         }
     }
 
-    pub fn on_data(&mut self, frame: &DataFrame) -> Vec<Bytes> {
+    pub(crate) fn on_data(&mut self, frame: &DataFrame) -> Vec<Bytes> {
         let group = self.groups.entry(frame.group_id).or_insert_with(|| GroupState {
             group_size: frame.group_size,
             data: vec![None; frame.group_size as usize],
@@ -112,7 +112,7 @@ impl FecDecoder {
         self.try_recover(frame.group_id)
     }
 
-    pub fn on_parity(&mut self, frame: &ParityFrame) -> Vec<Bytes> {
+    pub(crate) fn on_parity(&mut self, frame: &ParityFrame) -> Vec<Bytes> {
         let group = self.groups.entry(frame.group_id).or_insert_with(|| GroupState {
             group_size: frame.group_size,
             data: vec![None; frame.group_size as usize],

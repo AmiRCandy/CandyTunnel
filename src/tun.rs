@@ -173,7 +173,7 @@ fn open_tun() -> Result<RawFd> {
 fn attach_tun(fd: RawFd, name: &str) -> Result<String> {
     let mut ifr: libc::ifreq = unsafe { mem::zeroed() };
     set_ifr_name(&mut ifr, name)?;
-    unsafe { ifr.ifr_ifru.ifru_flags = IFF_TUN | IFF_NO_PI; }
+    ifr.ifr_ifru.ifru_flags = IFF_TUN | IFF_NO_PI;
 
     let res = unsafe { libc::ioctl(fd, TUNSETIFF, &ifr) };
     if res < 0 {
@@ -188,17 +188,6 @@ fn attach_tun(fd: RawFd, name: &str) -> Result<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn set_nonblocking(fd: RawFd) -> Result<()> {
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags < 0 {
-        return Err(io::Error::last_os_error()).context("fcntl(F_GETFL) failed");
-    }
-    let res = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
-    if res < 0 {
-        return Err(io::Error::last_os_error()).context("fcntl(F_SETFL) failed");
-    }
-    Ok(())
-}
 
 #[cfg(target_os = "linux")]
 fn configure_interface(
@@ -302,7 +291,7 @@ fn set_if_dstaddr(sock: RawFd, name: &str, dst: Ipv4Addr) -> Result<()> {
 fn set_if_mtu(sock: RawFd, name: &str, mtu: usize) -> Result<()> {
     let mut ifr: libc::ifreq = unsafe { mem::zeroed() };
     set_ifr_name(&mut ifr, name)?;
-    unsafe { ifr.ifr_ifru.ifru_mtu = mtu as libc::c_int; }
+    ifr.ifr_ifru.ifru_mtu = mtu as libc::c_int;
 
     ioctl_ifreq(sock, libc::SIOCSIFMTU as libc::c_ulong, &mut ifr)
         .context("SIOCSIFMTU")
@@ -316,9 +305,9 @@ fn set_if_up(sock: RawFd, name: &str) -> Result<()> {
     ioctl_ifreq(sock, libc::SIOCGIFFLAGS as libc::c_ulong, &mut ifr)
         .context("SIOCGIFFLAGS")?;
 
-    let flags = unsafe { ifr.ifr_ifru.ifru_flags };
+    let flags = ifr.ifr_ifru.ifru_flags;
     let new_flags = flags | (libc::IFF_UP | libc::IFF_RUNNING) as libc::c_short;
-    unsafe { ifr.ifr_ifru.ifru_flags = new_flags; }
+    ifr.ifr_ifru.ifru_flags = new_flags;
 
     ioctl_ifreq(sock, libc::SIOCSIFFLAGS as libc::c_ulong, &mut ifr)
         .context("SIOCSIFFLAGS")
