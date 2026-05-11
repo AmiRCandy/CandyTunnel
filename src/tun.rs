@@ -305,7 +305,7 @@ fn set_if_up(sock: RawFd, name: &str) -> Result<()> {
     ioctl_ifreq(sock, libc::SIOCGIFFLAGS as libc::c_ulong, &mut ifr)
         .context("SIOCGIFFLAGS")?;
 
-    let flags = ifr.ifr_ifru.ifru_flags;
+    let unsafe { flags = ifr.ifr_ifru.ifru_flags };
     let new_flags = flags | (libc::IFF_UP | libc::IFF_RUNNING) as libc::c_short;
     ifr.ifr_ifru.ifru_flags = new_flags;
 
