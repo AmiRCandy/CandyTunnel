@@ -11,7 +11,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use clap::Parser;
 
-use CandyTunnel::app::run_server;
+use CandyTunnel::app::{run_server, verify_license};
 use CandyTunnel::config::Config;
 
 #[derive(Parser, Debug)]
@@ -37,5 +37,9 @@ async fn async_main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(level)).init();
 
     let cfg = Arc::new(Config::from_file(&args.config)?);
+    // Prompt for license password here (binary-level interaction)
+    let password = rpassword::prompt_password("License password: ")?;
+    verify_license(&password).await?;
+
     run_server(cfg).await
 }

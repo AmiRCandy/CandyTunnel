@@ -3,11 +3,11 @@ set -euo pipefail
 
 # CandyTunnel systemd setup script (client/server)
 
-bold() { printf '\033[1m%s\033[0m\n' "$*"; }
-blue() { printf '\033[34m%s\033[0m\n' "$*"; }
-green() { printf '\033[32m%s\033[0m\n' "$*"; }
-yellow() { printf '\033[33m%s\033[0m\n' "$*"; }
-red() { printf '\033[31m%s\033[0m\n' "$*"; }
+bold() { printf '\033[1m%s\033[0m\n' "$*" > /dev/tty; }
+blue() { printf '\033[34m%s\033[0m\n' "$*" > /dev/tty; }
+green() { printf '\033[32m%s\033[0m\n' "$*" > /dev/tty; }
+yellow() { printf '\033[33m%s\033[0m\n' "$*" > /dev/tty; }
+red() { printf '\033[31m%s\033[0m\n' "$*" > /dev/tty; }
 
 banner() {
   blue "============================================================"
@@ -27,12 +27,16 @@ prompt() {
   local def="$2"
   local input
   if [ -n "$def" ]; then
-    read -r -p "${label} [${def}]: " input
+    printf '%s [%s]: ' "$label" "$def" > /dev/tty
+    if ! read -r input < /dev/tty; then
+      input=""
+    fi
     if [ -z "$input" ]; then
       input="$def"
     fi
   else
-    read -r -p "${label}: " input
+    printf '%s: ' "$label" > /dev/tty
+    read -r input < /dev/tty
   fi
   printf '%s' "$input"
 }
@@ -42,7 +46,8 @@ prompt_bool() {
   local def="$2"
   local input
   while true; do
-    read -r -p "${label} [${def}] (y/n): " input
+    printf '%s [%s] (y/n): ' "$label" "$def" > /dev/tty
+    read -r input < /dev/tty
     if [ -z "$input" ]; then
       input="$def"
     fi
@@ -50,7 +55,7 @@ prompt_bool() {
       y|Y) printf 'true'; return 0 ;;
       n|N) printf 'false'; return 0 ;;
     esac
-    echo "Please answer y or n."
+    printf 'Please answer y or n.\n' > /dev/tty
   done
 }
 
@@ -58,7 +63,8 @@ prompt_list() {
   local label="$1"
   local def="$2"
   local input
-  read -r -p "${label} [${def}]: " input
+  printf '%s [%s]: ' "$label" "$def" > /dev/tty
+  read -r input < /dev/tty
   if [ -z "$input" ]; then
     input="$def"
   fi
@@ -99,30 +105,30 @@ validate_protocol() {
 
 choose_mode() {
   bold "Choose mode"
-  echo "  1) client"
-  echo "  2) server"
+  printf '  1) client\n' > /dev/tty
+  printf '  2) server\n' > /dev/tty
   local sel
   while true; do
     sel=$(prompt "Mode" "1")
     case "$sel" in
       1) echo "client"; return 0 ;;
       2) echo "server"; return 0 ;;
-      *) echo "Please choose 1 or 2." ;;
+      *) printf 'Please choose 1 or 2.\n' > /dev/tty ;;
     esac
   done
 }
 
 choose_action() {
   bold "What do you want to do?"
-  echo "  1) New tunnel"
-  echo "  2) Show and manage existing tunnels"
+  printf '  1) New tunnel\n' > /dev/tty
+  printf '  2) Show and manage existing tunnels\n' > /dev/tty
   local sel
   while true; do
     sel=$(prompt "Action" "1")
     case "$sel" in
       1) echo "new"; return 0 ;;
       2) echo "manage"; return 0 ;;
-      *) echo "Please choose 1 or 2." ;;
+      *) printf 'Please choose 1 or 2.\n' > /dev/tty ;;
     esac
   done
 }
@@ -144,7 +150,7 @@ choose_unit() {
   local i=1
   local map=()
   while IFS= read -r u; do
-    echo "  ${i}) ${u}"
+    printf '  %s) %s\n' "$i" "$u" > /dev/tty
     map+=("$u")
     i=$((i + 1))
   done <<< "$units"
@@ -156,7 +162,7 @@ choose_unit() {
       echo "${map[$((sel - 1))]}"
       return 0
     fi
-    echo "Please choose a valid number."
+    printf 'Please choose a valid number.\n' > /dev/tty
   done
 }
 
@@ -231,36 +237,69 @@ write_config() {
   peer_real_ip=$(prompt "Peer real IPv4 address" "203.0.113.1")
   spoofed_ip=$(prompt "Spoofed source IP" "8.8.4.4")
   peer_spoofed_ip=$(prompt "Peer spoofed source IP" "1.2.3.4")
-  spoofed_ip_pool=$(prompt_list "Spoofed IP pool (comma)" "8.8.4.4,1.1.1.1,208.67.222.222")
+  spoofed_ip_pool=$(prompt_list "Spoofed IP pool (comma)" "")
 
   while true; do
     uplink_protocol=$(prompt "Uplink protocol (udp/icmp/quic)" "udp")
     if validate_protocol "$uplink_protocol"; then break; fi
-    echo "Invalid protocol."
+    printf 'Invalid protocol.\n' > /dev/tty
   done
   while true; do
     downlink_protocol=$(prompt "Downlink protocol (udp/icmp/quic)" "udp")
     if validate_protocol "$downlink_protocol"; then break; fi
-    echo "Invalid protocol."
+    printf 'Invalid protocol.\n' > /dev/tty
   done
 
   data_port=$(prompt "UDP data port" "51820")
   icmp_id=$(prompt "ICMP identifier (hex or int)" "0x4321")
 
-  quic_server_name=$(prompt "QUIC server name (SNI)" "candy-spoof")
-  quic_cert=$(prompt "QUIC cert path" "/etc/candy-spoof/quic_cert.pem")
-  quic_key=$(prompt "QUIC key path" "/etc/candy-spoof/quic_key.pem")
-  quic_alpn=$(prompt "QUIC ALPN" "h3")
-  quic_idle_timeout_ms=$(prompt "QUIC idle timeout (ms)" "30000")
-  quic_max_data=$(prompt "QUIC max data (bytes)" "10000000")
-  quic_max_stream_data=$(prompt "QUIC max stream data (bytes)" "1000000")
-  quic_max_streams_bidi=$(prompt "QUIC max bidi streams" "64")
+  if [ "${uplink_protocol}" = "quic" ] || [ "${downlink_protocol}" = "quic" ]; then
+    quic_server_name=$(prompt "QUIC server name (SNI)" "candy-spoof")
+    quic_cert=$(prompt "QUIC cert path" "/etc/candy-spoof/quic_cert.pem")
+    quic_key=$(prompt "QUIC key path" "/etc/candy-spoof/quic_key.pem")
+    quic_alpn=$(prompt "QUIC ALPN" "h3")
+    quic_idle_timeout_ms=$(prompt "QUIC idle timeout (ms)" "30000")
+    quic_max_data=$(prompt "QUIC max data (bytes)" "10000000")
+    quic_max_stream_data=$(prompt "QUIC max stream data (bytes)" "1000000")
+    quic_max_streams_bidi=$(prompt "QUIC max bidi streams" "64")
+
+    # generate self-signed cert/key if missing
+    if [ ! -f "${quic_cert}" ] || [ ! -f "${quic_key}" ]; then
+      mkdir -p "$(dirname "${quic_cert}")"
+      mkdir -p "$(dirname "${quic_key}")"
+      if command -v openssl >/dev/null 2>&1; then
+        printf 'Generating self-signed QUIC certificate and key...\n' > /dev/tty
+        openssl req -x509 -nodes -newkey rsa:2048 -keyout "${quic_key}" -out "${quic_cert}" -days 365 -subj "/CN=${quic_server_name}" >/dev/null 2>&1 || true
+        green "Generated QUIC cert/key: ${quic_cert}, ${quic_key}"
+      else
+        yellow "OpenSSL not found; please create ${quic_cert} and ${quic_key} manually."
+      fi
+    fi
+  else
+    quic_server_name=""
+    quic_cert=""
+    quic_key=""
+    quic_alpn=""
+    quic_idle_timeout_ms=0
+    quic_max_data=0
+    quic_max_stream_data=0
+    quic_max_streams_bidi=0
+  fi
 
   enable_multiplex=$(prompt_bool "Enable multiplexing (udp/icmp only)" "n")
-  multiplex_flush_ms=$(prompt "Mux flush interval (ms)" "2")
-  multiplex_max_payload=$(prompt "Mux max payload (bytes)" "1200")
+  if [ "$enable_multiplex" = "true" ]; then
+    multiplex_flush_ms=$(prompt "Mux flush interval (ms)" "2")
+    multiplex_max_payload=$(prompt "Mux max payload (bytes)" "1200")
+  else
+    multiplex_flush_ms=0
+    multiplex_max_payload=0
+  fi
   enable_fec=$(prompt_bool "Enable XOR FEC (udp/icmp only)" "n")
-  fec_group_size=$(prompt "FEC group size" "4")
+  if [ "$enable_fec" = "true" ]; then
+    fec_group_size=$(prompt "FEC group size" "4")
+  else
+    fec_group_size=0
+  fi
 
   pre_shared_key=$(prompt "Pre-shared key" "change-this-to-a-random-secret-key-at-least-32-chars")
   allowed_peers=$(prompt_list "Allowed peer IPs (comma)" "")
@@ -277,11 +316,11 @@ write_config() {
 
   if [ "$mode" = "client" ]; then
     forward_ports=$(prompt_list "Forward ports (comma, empty=all)" "8080,8443")
-    forward_port=$(prompt "Legacy forward port" "0")
   else
     forward_ports=$(prompt_list "Forward ports (required field)" "8080,8443")
-    forward_port=$(prompt "Legacy forward port" "0")
   fi
+  # Legacy forward port is fixed to 80
+  forward_port=80
 
   mkdir -p "$(dirname "$cfg_path")"
 

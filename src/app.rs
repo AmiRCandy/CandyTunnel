@@ -45,7 +45,7 @@ fn sign_license_args(password: &str, ts: i64, nonce: &str) -> String {
     hex::encode(mac.finalize().into_bytes())
 }
 
-async fn verify_license(password: &str) -> Result<()> {
+pub async fn verify_license(password: &str) -> Result<()> {
     let ts = chrono::Utc::now().timestamp();
     let nonce: String = rand::thread_rng()
         .sample_iter(&Alphanumeric)
@@ -170,8 +170,7 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
 }
 
 pub async fn run_server(cfg: Arc<Config>) -> Result<()> {
-    let password = rpassword::prompt_password("License password: ")?;
-    verify_license(&password).await?;
+    // License verification should be handled by the server binary.
     if cfg.channel_capacity == 0 {
         bail!("channel_capacity must be > 0");
     }
