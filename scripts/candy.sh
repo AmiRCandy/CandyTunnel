@@ -145,7 +145,7 @@ choose_unit() {
   local map=()
   while IFS= read -r u; do
     echo "  ${i}) ${u}"
-    map+="$u"
+    map+=("$u")
     i=$((i + 1))
   done <<< "$units"
 
@@ -193,7 +193,7 @@ manage_tunnel() {
         confirm=$(prompt "Type DELETE to confirm" "")
         if [ "$confirm" = "DELETE" ]; then
           local cfg
-          cfg=$(grep -E '^ExecStart=' "/etc/systemd/system/${unit}.service" 2>/dev/null | awk '{print $2}' | sed 's/--config //')
+          cfg=$(sed -n 's/^ExecStart=.*--config[[:space:]]\+\(.*\)/\1/p' "/etc/systemd/system/${unit}.service" 2>/dev/null || true)
           systemctl stop "$unit" || true
           systemctl disable "$unit" || true
           rm -f "/etc/systemd/system/${unit}.service"

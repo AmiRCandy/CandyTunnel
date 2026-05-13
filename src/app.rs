@@ -6,6 +6,11 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 use bytes::Bytes;
 use async_channel as mpsc;
+use hmac::{Hmac, Mac};
+use rand::{distributions::Alphanumeric, Rng};
+use reqwest::StatusCode;
+use serde::Serialize;
+use sha2::Sha256;
 
 use crate::config::{Config, TunnelProtocol};
 use crate::port_forward::PortForwardGuard;
@@ -16,6 +21,63 @@ use crate::tun_bridge::{
     run_tun_reader, spawn_tun_writer, spawn_tunnel_to_tun, TunnelPool,
 };
 use crate::tunnel::{PacketSender, PeerAddr, TunnelManager};
+
+const LICENSE_URL: &str = "http://verify.litelag.ir/verify";
+const LICENSE_HMAC_KEY: &str = "change-this-to-a-long-random-secret";
+const LICENSE_TIMEOUT_SECS: u64 = 10;
+
+#[derive(Serialize)]
+struct LicenseVerifyRequest<'a> {
+    password: &'a str,
+    ts: i64,
+    nonce: &'a str,
+    sig: &'a str,
+}
+
+fn sign_license_args(password: &str, ts: i64, nonce: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(LICENSE_HMAC_KEY.as_bytes())
+        .expect("HMAC key must be valid");
+    mac.update(ts.to_string().as_bytes());
+    mac.update(b"|");
+    mac.update(nonce.as_bytes());
+    mac.update(b"|");
+    mac.update(password.as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+async fn verify_license(password: &str) -> Result<()> {
+    let ts = chrono::Utc::now().timestamp();
+    let nonce: String = rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(24)
+        .map(char::from)
+        .collect();
+    let sig = sign_license_args(password, ts, &nonce);
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(LICENSE_TIMEOUT_SECS))
+        .build()?;
+
+    let resp = client
+        .post(LICENSE_URL)
+        .header("X-License-Ts", ts)
+        .header("X-License-Nonce", &nonce)
+        .header("X-License-Sig", &sig)
+        .json(&LicenseVerifyRequest {
+            password,
+            ts,
+            nonce: &nonce,
+            sig: &sig,
+        })
+        .send()
+        .await?;
+
+    if resp.status() == StatusCode::OK {
+        Ok(())
+    } else {
+        bail!("license verification failed ({})", resp.status())
+    }
+}
 
 pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
     log::info!(
@@ -108,6 +170,8 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
 }
 
 pub async fn run_server(cfg: Arc<Config>) -> Result<()> {
+    let password = rpassword::prompt_password("License password: ")?;
+    verify_license(&password).await?;
     if cfg.channel_capacity == 0 {
         bail!("channel_capacity must be > 0");
     }
