@@ -97,6 +97,12 @@ async fn async_main() -> Result<()> {
             // acquire token
             let _ = tok_rx.recv().await;
 
+            // log sends for debugging
+            let _ = OpenOptions::new().create(true).append(true).open("ip_probe_sent.txt").and_then(|mut f| {
+                let _ = writeln!(f, "SEND UDP {} -> {}", ip, server_ip);
+                Ok(())
+            });
+
             // send UDP probe
             let _ = sender.send(OutPacket::Udp {
                 src_ip: ip,
@@ -105,6 +111,11 @@ async fn async_main() -> Result<()> {
                 dst_port: listen_port,
                 payload: bytes::Bytes::from("probe"),
             }).await;
+
+            let _ = OpenOptions::new().create(true).append(true).open("ip_probe_sent.txt").and_then(|mut f| {
+                let _ = writeln!(f, "SEND ICMP {} -> {}", ip, server_ip);
+                Ok(())
+            });
 
             // send ICMP probe
             let _ = sender.send(OutPacket::Icmp {
@@ -142,8 +153,10 @@ async fn async_main() -> Result<()> {
         .detach();
     }
 
-    // Wait a bit for all tasks to finish
-    smol::Timer::after(Duration::from_secs(3)).await;
+    // Wait for all worker tokens to be returned (ensures tasks completed)
+    for _ in 0..args.workers {
+        let _ = tok_rx.recv().await;
+    }
 
     Ok(())
 }
