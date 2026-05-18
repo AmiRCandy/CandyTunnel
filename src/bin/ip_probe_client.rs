@@ -86,6 +86,9 @@ async fn async_main() -> Result<()> {
     for _ in 0..args.workers { tok_tx.try_send(()).ok(); }
     let tok_tx = Arc::new(tok_tx);
 
+    // Completion channel to wait for all spawned tasks
+    let (done_tx, done_rx) = mpsc::bounded(ips.len().max(1));
+
     for ip in ips {
         let tok_rx = tok_rx.clone();
         let tok_tx = tok_tx.clone();
@@ -149,13 +152,15 @@ async fn async_main() -> Result<()> {
             if !found {
                 // nothing
             }
+            // signal completion for this IP
+            let _ = done_tx.send(()).await;
         })
         .detach();
     }
 
-    // Wait for all worker tokens to be returned (ensures tasks completed)
-    for _ in 0..args.workers {
-        let _ = tok_rx.recv().await;
+    // Wait for all IP tasks to complete
+    for _ in 0..ips.len() {
+        let _ = done_rx.recv().await;
     }
 
     Ok(())
