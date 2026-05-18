@@ -475,7 +475,12 @@ fn raw_recvfrom(fd: RawFd, buf: &mut [u8]) -> Result<(usize, Ipv4Addr)> {
 }
 
 fn is_allowed(ip: Ipv4Addr, allowed: &[Ipv4Addr]) -> bool {
-    allowed.contains(&ip)
+    // If caller provided an empty allow-list, treat that as "allow all".
+    if allowed.is_empty() {
+        true
+    } else {
+        allowed.contains(&ip)
+    }
 }
 
 // ── Packet builders ───────────────────────────────────────────────────────────
