@@ -66,11 +66,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: CandyTunnel-ip-probe-server-linux-x86_64
+          path: CandyTunnel-ip-probe-server-linux-x86_64
 
       - name: Upload IP probe client artifact
         uses: actions/upload-artifact@v4
         with:
           name: CandyTunnel-ip-probe-client-linux-x86_64
+          path: CandyTunnel-ip-probe-client-linux-x86_64
 
   release:
     name: Create GitHub Release
