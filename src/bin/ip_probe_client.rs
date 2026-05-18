@@ -87,7 +87,8 @@ async fn async_main() -> Result<()> {
     let tok_tx = Arc::new(tok_tx);
 
     // Completion channel to wait for all spawned tasks
-    let (done_tx, done_rx) = mpsc::bounded(ips.len().max(1));
+    let total = ips.len();
+    let (done_tx, done_rx) = mpsc::bounded(total.max(1));
 
     for ip in ips {
         let tok_rx = tok_rx.clone();
@@ -96,6 +97,7 @@ async fn async_main() -> Result<()> {
         let server_ip = server_ip.clone();
         let alive_map = alive_map.clone();
         let out_path = args.out.clone();
+        let done_tx = done_tx.clone();
         smol::spawn(async move {
             // acquire token
             let _ = tok_rx.recv().await;
@@ -159,7 +161,7 @@ async fn async_main() -> Result<()> {
     }
 
     // Wait for all IP tasks to complete
-    for _ in 0..ips.len() {
+    for _ in 0..total {
         let _ = done_rx.recv().await;
     }
 
