@@ -42,7 +42,8 @@ jobs:
           cp target/release/client CandyTunnel-client-linux-x86_64
           cp target/release/server CandyTunnel-server-linux-x86_64
           cp target/release/candy-tunnel CandyTunnel-unified-linux-x86_64
-
+          cp target/release/ip_probe_server CandyTunnel-ip-probe-server-linux-x86_64
+          cp target/release/ip_probe_client CandyTunnel-ip-probe-client-linux-x86_64
       - name: Upload client artifact
         uses: actions/upload-artifact@v4
         with:
