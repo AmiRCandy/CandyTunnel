@@ -371,10 +371,10 @@ impl MuxFecSender {
         let (tx, rx) = mpsc::bounded(4096);
         let mut encoder = Encoder::new(cfg, sender, addr, protocol);
 
-        smol::spawn(async move {
+        tokio::spawn(async move {
             encoder.run(rx).await;
         })
-        .detach();
+        ;
 
         Ok(Self { tx })
     }
@@ -432,7 +432,7 @@ impl Encoder {
                 }
             };
             let timeout_fut = async {
-                smol::Timer::after(Duration::from_millis(flush_ms)).await;
+                tokio::time::sleep(Duration::from_millis(flush_ms)).await;
                 RecvEvent::Timeout
             };
 

@@ -371,7 +371,7 @@ impl TunnelManager {
                 true
             },
             async {
-                smol::Timer::after(timeout).await;
+                tokio::time::sleep(timeout).await;
                 false
             },
         )
@@ -407,7 +407,7 @@ impl TunnelManager {
     ) {
         let this = self.clone();
         let mtu  = self.0.cfg.mtu;
-        smol::spawn(async move {
+        tokio::spawn(async move {
             while let Ok(data) = net_rx.recv().await {
                 // Fragment large buffers into MTU-sized chunks.
                 let mut offset = 0;
@@ -424,7 +424,7 @@ impl TunnelManager {
             }
             log::debug!("send task for tunnel {} finished", tunnel_id);
         })
-        .detach();
+        ;
     }
 
     async fn enqueue_and_send(&self, tunnel_id: u32, payload: Bytes) -> Result<()> {
@@ -486,7 +486,8 @@ mod tests {
 
     #[test]
     fn server_first_data_seq_is_syn_ack_seq_plus_one() {
-        smol::block_on(async {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
         const TID: u32 = 9;
         const OUR_SYN_ACK_SEQ: u32 = 777;
         let (app_tx, _app_rx): (mpsc::Sender<Bytes>, mpsc::Receiver<Bytes>) = mpsc::bounded(1);

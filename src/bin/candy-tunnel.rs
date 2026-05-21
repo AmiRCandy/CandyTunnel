@@ -23,8 +23,9 @@ struct Args {
     log_level: Option<String>,
 }
 
-fn main() -> Result<()> {
-    smol::block_on(async_main())
+#[tokio::main]
+async fn main() -> Result<()> {
+    async_main().await
 }
 
 async fn async_main() -> Result<()> {

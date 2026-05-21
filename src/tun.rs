@@ -88,7 +88,7 @@ impl TunDevice {
     pub async fn read_packet(&self) -> Result<Bytes> {
         let mut buf = vec![0u8; self.mtu + 128];
         let fd = self.fd.as_raw_fd();
-        let (n, buf) = smol::unblock(move || {
+        let (n, buf) = tokio::task::spawn_blocking(move || {
             let n = unsafe {
                 libc::read(
                     fd,
@@ -104,7 +104,8 @@ impl TunDevice {
                 Ok((n as usize, buf))
             }
         })
-        .await?;
+        .await
+        .context("spawn_blocking read")??;
         let _ = n;
         Ok(Bytes::from(buf))
     }
@@ -113,7 +114,7 @@ impl TunDevice {
     pub async fn write_packet(&self, data: &[u8]) -> Result<()> {
         let fd = self.fd.as_raw_fd();
         let data = data.to_vec();
-        smol::unblock(move || {
+        tokio::task::spawn_blocking(move || {
             let mut offset = 0;
             while offset < data.len() {
                 let ptr = unsafe { data.as_ptr().add(offset) } as *const libc::c_void;
@@ -126,7 +127,8 @@ impl TunDevice {
             }
             Ok(())
         })
-        .await?;
+        .await
+        .context("spawn_blocking write")??;
         Ok(())
     }
 }

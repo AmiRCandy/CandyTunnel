@@ -139,7 +139,7 @@ impl QuicSender {
 
             if !conn.is_established() {
                 drop(guard);
-                smol::Timer::after(Duration::from_millis(10)).await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
                 continue;
             }
 
@@ -147,7 +147,7 @@ impl QuicSender {
                 Ok(n) => offset += n,
                 Err(quiche::Error::Done) | Err(quiche::Error::StreamLimit) => {
                     drop(guard);
-                    smol::Timer::after(Duration::from_millis(5)).await;
+                    tokio::time::sleep(Duration::from_millis(5)).await;
                     continue;
                 }
                 Err(e) => return Err(anyhow!("quic stream_send: {e}")),
@@ -177,7 +177,7 @@ fn spawn_quic_tasks(inner: Arc<Inner>, allowed: Vec<Ipv4Addr>, is_client: bool) 
     };
 
     let recv_inner = inner.clone();
-    smol::spawn(async move {
+    tokio::spawn(async move {
         if is_client {
             let mut guard = recv_inner.conn.lock().await;
             if let Some(conn) = guard.as_mut() {
@@ -197,10 +197,10 @@ fn spawn_quic_tasks(inner: Arc<Inner>, allowed: Vec<Ipv4Addr>, is_client: bool) 
             }
         }
     })
-    .detach();
+    ;
 
     let timer_inner = inner.clone();
-    smol::spawn(async move {
+    tokio::spawn(async move {
         loop {
             let timeout = {
                 let guard = timer_inner.conn.lock().await;
@@ -208,11 +208,11 @@ fn spawn_quic_tasks(inner: Arc<Inner>, allowed: Vec<Ipv4Addr>, is_client: bool) 
             };
 
             let Some(delay) = timeout else {
-                smol::Timer::after(Duration::from_millis(50)).await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             };
 
-            smol::Timer::after(delay).await;
+            tokio::time::sleep(delay).await;
 
             let mut guard = timer_inner.conn.lock().await;
             let Some(conn) = guard.as_mut() else { continue; };
@@ -222,7 +222,7 @@ fn spawn_quic_tasks(inner: Arc<Inner>, allowed: Vec<Ipv4Addr>, is_client: bool) 
             }
         }
     })
-    .detach();
+    ;
 }
 
 async fn handle_udp_datagram(inner: &Arc<Inner>, datagram: UdpDatagram) -> Result<()> {

@@ -169,25 +169,25 @@ pub fn flow_hash(meta: &PacketMeta) -> u64 {
 }
 
 pub fn spawn_tun_writer(tun: Arc<TunDevice>, rx: mpsc::Receiver<Bytes>) {
-    smol::spawn(async move {
+    tokio::spawn(async move {
         while let Ok(pkt) = rx.recv().await {
             if let Err(e) = tun.write_packet(&pkt).await {
                 log::warn!("tun write: {}", e);
             }
         }
     })
-    .detach();
+    ;
 }
 
 pub fn spawn_tunnel_to_tun(app_rx: mpsc::Receiver<Bytes>, tx: mpsc::Sender<Bytes>) {
-    smol::spawn(async move {
+    tokio::spawn(async move {
         while let Ok(pkt) = app_rx.recv().await {
             if tx.send(pkt).await.is_err() {
                 break;
             }
         }
     })
-    .detach();
+    ;
 }
 
 pub async fn run_tun_reader(

@@ -1,7 +1,6 @@
 pub mod config;
 pub mod packet;
 pub mod raw_socket;
-pub mod probe;
 pub mod tunnel;
 pub mod mux_fec;
 pub mod quic;

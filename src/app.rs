@@ -142,7 +142,7 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
     let manager = TunnelManager::new(packet_sender, cfg.clone());
 
     let mgr2 = manager.clone();
-    smol::spawn(async move {
+    tokio::spawn(async move {
         loop {
             let Some(incoming) = receiver.recv().await else { break; };
             if let Err(e) = mgr2
@@ -153,18 +153,18 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
             }
         }
     })
-    .detach();
+    ;
 
     let mgr3 = manager.clone();
-    smol::spawn(async move {
+    tokio::spawn(async move {
         loop {
-            smol::Timer::after(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
             if let Err(e) = mgr3.tick().await {
                 log::warn!("tick: {}", e);
             }
         }
     })
-    .detach();
+    ;
 
     run_tun_client(cfg, manager).await
 }
@@ -256,12 +256,12 @@ pub async fn run_server(cfg: Arc<Config>) -> Result<()> {
 
     let tun_reader = tun.clone();
     let pool_reader = pool.clone();
-    smol::spawn(async move {
+    tokio::spawn(async move {
         if let Err(e) = run_tun_reader(tun_reader, pool_reader, &[]).await {
             log::warn!("tun reader stopped: {}", e);
         }
     })
-    .detach();
+    ;
 
     log::info!(
         "TUN {} up ({} <-> {}) mtu {}",
@@ -272,15 +272,15 @@ pub async fn run_server(cfg: Arc<Config>) -> Result<()> {
     );
 
     let mgr_tick = manager.clone();
-    smol::spawn(async move {
+    tokio::spawn(async move {
         loop {
-            smol::Timer::after(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
             if let Err(e) = mgr_tick.tick().await {
                 log::warn!("tick: {}", e);
             }
         }
     })
-    .detach();
+    ;
 
     loop {
         let incoming = match receiver.recv().await {
