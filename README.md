@@ -75,6 +75,31 @@ On Linux, the client automatically installs iptables NAT rules for
 `forward_ports` so that inbound TCP/UDP traffic to the client is redirected to
 `tun_peer_ip` while preserving the destination port.
 
+### Spoofed IP Check Mode
+
+The client can run a latency sweep over a list of spoofed source IPs. The
+server must allow any source IPs during the check so it can respond to the
+spoofed addresses.
+
+Server (allow any source IP for the check):
+
+```bash
+sudo cargo run --bin server -- --config config/server.toml --check-allow-any
+```
+
+Client (check mode):
+
+```bash
+sudo cargo run --bin client -- --config config/client.toml --check --check-ips spoof_list.txt --check-out latency.txt
+```
+
+Output format (`latency.txt`):
+
+```
+1.2.3.4 23
+5.6.7.8 timeout
+```
+
 ## Configuration
 
 | Field | Where | Description |

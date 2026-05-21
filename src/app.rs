@@ -171,7 +171,7 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
     run_tun_client(cfg, manager).await
 }
 
-pub async fn run_server(cfg: Arc<Config>) -> Result<()> {
+pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
     // License verification should be handled by the server binary.
     if cfg.channel_capacity == 0 {
         bail!("channel_capacity must be > 0");
@@ -198,9 +198,11 @@ pub async fn run_server(cfg: Arc<Config>) -> Result<()> {
 
     let sender = RawSender::spawn(cfg.io_channel_capacity)?;
 
-    let mut allowed = cfg.allowed_peers.clone();
-    allowed.push(cfg.peer_real_ip);
-    allowed.push(cfg.peer_spoofed_ip);
+    let mut allowed = if allow_any { Vec::new() } else { cfg.allowed_peers.clone() };
+    if !allow_any {
+        allowed.push(cfg.peer_real_ip);
+        allowed.push(cfg.peer_spoofed_ip);
+    }
 
     let (packet_sender, mut receiver) = if use_quic {
         let (qs, qr) = spawn_quic_server(sender, cfg.clone(), allowed)?;
@@ -292,7 +294,7 @@ pub async fn run_server(cfg: Arc<Config>) -> Result<()> {
             None    => break,
         };
 
-        if !cfg.is_peer_allowed(&incoming.src_ip) {
+        if !allow_any && !cfg.is_peer_allowed(&incoming.src_ip) {
             log::trace!("dropping packet from disallowed IP {}", incoming.src_ip);
             continue;
         }

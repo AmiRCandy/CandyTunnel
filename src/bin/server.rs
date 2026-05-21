@@ -26,6 +26,10 @@ struct Args {
     /// Override log level.
     #[arg(short, long)]
     log_level: Option<String>,
+
+    /// Allow any source IP (bypass allowlist) for check mode.
+    #[arg(long)]
+    check_allow_any: bool,
 }
 
 fn main() -> Result<()> {
@@ -47,13 +51,13 @@ fn main() -> Result<()> {
         .worker_threads(threads)
         .enable_all()
         .build()?;
-    rt.block_on(async_main(cfg))
+    rt.block_on(async_main(cfg, args.check_allow_any))
 }
 
-async fn async_main(cfg: Arc<Config>) -> Result<()> {
+async fn async_main(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
     // Prompt for license password here (binary-level interaction)
     let password = rpassword::prompt_password("License password: ")?;
     verify_license(&password).await?;
 
-    run_server(cfg).await
+    run_server(cfg, allow_any).await
 }
