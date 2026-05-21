@@ -76,6 +76,12 @@ allowed_peers = []
 # Tunnel & Performance
 # ─────────────────────────────────────────────────────────────────────────────
 
+# Performance tuning mode: "throughput", "latency", or "balanced".
+perf_mode = "balanced"
+
+# Enable automatic tuning based on CPU, RAM, and NIC speed.
+auto_tune = false
+
 # Number of independent parallel tunnels.
 tunnel_count = 4
 
@@ -84,6 +90,12 @@ mtu = 1380
 
 # Per-tunnel channel capacity (higher helps absorb bursts).
 channel_capacity = 4096
+
+# Channel capacity for raw I/O and mux queues.
+io_channel_capacity = 4096
+
+# Tokio runtime worker threads (0 = auto).
+runtime_worker_threads = 0
 
 # Client-side port filter (TCP/UDP). Use multiple ports if needed.
 forward_ports = [8080, 8443]

@@ -366,9 +366,16 @@ pub struct MuxFecSender {
 }
 
 impl MuxFecSender {
-    pub fn spawn(cfg: MuxFecConfig, sender: RawSender, addr: PeerAddr, protocol: crate::config::TunnelProtocol) -> Result<Self> {
+    pub fn spawn(
+        cfg: MuxFecConfig,
+        sender: RawSender,
+        addr: PeerAddr,
+        protocol: crate::config::TunnelProtocol,
+        capacity: usize,
+    ) -> Result<Self> {
         cfg.validate()?;
-        let (tx, rx) = mpsc::bounded(4096);
+        let cap = capacity.max(1);
+        let (tx, rx) = mpsc::bounded(cap);
         let mut encoder = Encoder::new(cfg, sender, addr, protocol);
 
         tokio::spawn(async move {

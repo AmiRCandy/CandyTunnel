@@ -100,9 +100,10 @@ pub struct RawSender {
 
 impl RawSender {
     /// Spawn the background sender thread and return a `RawSender` handle.
-    pub fn spawn() -> Result<Self> {
+    pub fn spawn(capacity: usize) -> Result<Self> {
         let fd = create_raw_send_socket()?;
-        let (tx, rx): (mpsc::Sender<OutPacket>, mpsc::Receiver<OutPacket>) = mpsc::bounded(4096);
+        let cap = capacity.max(1);
+        let (tx, rx): (mpsc::Sender<OutPacket>, mpsc::Receiver<OutPacket>) = mpsc::bounded(cap);
 
         // Dedicated blocking sender thread. This avoids expensive per-packet
         // spawn_blocking scheduling overhead under high packet rates.
@@ -150,8 +151,10 @@ impl RawReceiver {
         icmp_id:     u16,
         allowed:     Vec<Ipv4Addr>,
         mux_fec:     MuxFecConfig,
+        capacity:    usize,
     ) -> Result<Self> {
-        let (tx, rx): (mpsc::Sender<InPacket>, mpsc::Receiver<InPacket>) = mpsc::bounded(4096);
+        let cap = capacity.max(1);
+        let (tx, rx): (mpsc::Sender<InPacket>, mpsc::Receiver<InPacket>) = mpsc::bounded(cap);
 
         match protocol {
             TunnelProtocol::Udp => {
@@ -194,8 +197,9 @@ impl RawReceiver {
 
 impl RawUdpReceiver {
     /// Spawn background thread for UDP payload reception.
-    pub fn spawn(data_port: u16, allowed: Vec<Ipv4Addr>) -> Result<Self> {
-        let (tx, rx): (mpsc::Sender<UdpDatagram>, mpsc::Receiver<UdpDatagram>) = mpsc::bounded(4096);
+    pub fn spawn(data_port: u16, allowed: Vec<Ipv4Addr>, capacity: usize) -> Result<Self> {
+        let cap = capacity.max(1);
+        let (tx, rx): (mpsc::Sender<UdpDatagram>, mpsc::Receiver<UdpDatagram>) = mpsc::bounded(cap);
         let udp_fd = create_raw_recv_socket(libc::IPPROTO_UDP as libc::c_int)?;
         std::thread::Builder::new()
             .name("raw-recv-udp-raw".into())

@@ -103,6 +103,8 @@ On Linux, the client automatically installs iptables NAT rules for
 | `quic_max_data` | both | QUIC max connection data (bytes) |
 | `quic_max_stream_data` | both | QUIC max stream data per stream (bytes) |
 | `quic_max_streams_bidi` | both | QUIC max bidirectional streams |
+| `perf_mode` | both | Performance mode: `throughput`, `latency`, or `balanced` |
+| `auto_tune` | both | Enable auto tuning based on CPU/RAM/NIC (default `false`) |
 | `pre_shared_key` | both | Secret for packet authentication (must match) |
 | `allowed_peers` | both | Extra IPs to whitelist |
 | `interface` | both | Network interface (e.g. `eth0`) |
@@ -112,6 +114,8 @@ On Linux, the client automatically installs iptables NAT rules for
 | `tun_netmask` | both | TUN netmask (default `255.255.255.252`) |
 | `tun_mtu` | both | TUN MTU (clamped to `mtu`) |
 | `channel_capacity` | both | Per-tunnel channel capacity (default `4096`) |
+| `io_channel_capacity` | both | Raw I/O and mux queue capacity (default `4096`) |
+| `runtime_worker_threads` | both | Tokio worker threads (0 = auto) |
 | `forward_ports` | client | TCP/UDP destination port list (empty = all) |
 | `forward_port` | client | Legacy single port (used only if `forward_ports` empty) |
 | `tunnel_count` | both | Number of parallel tunnels (default `4`) |

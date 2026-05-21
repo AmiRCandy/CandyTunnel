@@ -24,6 +24,14 @@ pub enum TunnelRole {
     Server,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PerfMode {
+    Throughput,
+    Latency,
+    Balanced,
+}
+
 /// Top-level configuration loaded from a TOML file.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -93,6 +101,12 @@ pub struct Config {
     /// QUIC max bidirectional streams.
     pub quic_max_streams_bidi: u64,
 
+    /// Performance tuning mode.
+    pub perf_mode: PerfMode,
+
+    /// Enable automatic tuning based on system resources.
+    pub auto_tune: bool,
+
     /// ICMP echo identifier used to distinguish CandyTunnel control packets
     /// from regular ping traffic.
     pub icmp_id: u16,
@@ -131,6 +145,12 @@ pub struct Config {
 
     /// Channel capacity for per-tunnel queues.
     pub channel_capacity: usize,
+
+    /// Channel capacity for raw I/O and mux queues.
+    pub io_channel_capacity: usize,
+
+    /// Tokio runtime worker threads (0 = auto).
+    pub runtime_worker_threads: usize,
 
     /// Client-side port filter (TCP/UDP). When set, overrides `forward_port`.
     pub forward_ports: Vec<u16>,
@@ -183,6 +203,10 @@ struct ConfigFile {
     quic_max_stream_data: u64,
     #[serde(default = "default_quic_max_streams_bidi")]
     quic_max_streams_bidi: u64,
+    #[serde(default = "default_perf_mode")]
+    perf_mode: PerfMode,
+    #[serde(default = "default_auto_tune")]
+    auto_tune: bool,
     icmp_id: u16,
     #[serde(default)]
     allowed_peers: Vec<Ipv4Addr>,
@@ -202,6 +226,10 @@ struct ConfigFile {
     tun_mtu: usize,
     #[serde(default = "default_channel_capacity")]
     channel_capacity: usize,
+    #[serde(default = "default_io_channel_capacity")]
+    io_channel_capacity: usize,
+    #[serde(default = "default_runtime_worker_threads")]
+    runtime_worker_threads: usize,
     #[serde(default)]
     forward_ports: Vec<u16>,
     #[serde(default = "default_forward_port")]
@@ -225,9 +253,13 @@ fn default_quic_idle_timeout_ms() -> u64 { 30_000 }
 fn default_quic_max_data() -> u64 { 10_000_000 }
 fn default_quic_max_stream_data() -> u64 { 1_000_000 }
 fn default_quic_max_streams_bidi() -> u64 { 64 }
+fn default_perf_mode() -> PerfMode { PerfMode::Balanced }
+fn default_auto_tune() -> bool { false }
 fn default_multiplex_flush_ms() -> u64 { 2 }
 fn default_multiplex_max_payload() -> usize { 1200 }
 fn default_fec_group_size() -> u8 { 4 }
+fn default_io_channel_capacity() -> usize { 4096 }
+fn default_runtime_worker_threads() -> usize { 0 }
 
 impl Config {
     /// Load configuration from a TOML file.
@@ -262,6 +294,8 @@ impl Config {
             quic_max_data: raw.quic_max_data,
             quic_max_stream_data: raw.quic_max_stream_data,
             quic_max_streams_bidi: raw.quic_max_streams_bidi,
+            perf_mode: raw.perf_mode,
+            auto_tune: raw.auto_tune,
             icmp_id: raw.icmp_id,
             allowed_peers: raw.allowed_peers,
             tunnel_count: raw.tunnel_count,
@@ -274,6 +308,8 @@ impl Config {
             mtu: raw.mtu,
             tun_mtu: raw.tun_mtu,
             channel_capacity: raw.channel_capacity,
+            io_channel_capacity: raw.io_channel_capacity,
+            runtime_worker_threads: raw.runtime_worker_threads,
             forward_ports: raw.forward_ports,
             forward_port: raw.forward_port,
         })

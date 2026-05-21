@@ -99,7 +99,7 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
         log::warn!("mux/fec is ignored when using quic transport");
     }
 
-    let sender = RawSender::spawn()?;
+    let sender = RawSender::spawn(cfg.io_channel_capacity)?;
 
     let mut allowed = cfg.allowed_peers.clone();
     allowed.push(cfg.peer_real_ip);
@@ -115,6 +115,7 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
             cfg.icmp_id,
             allowed,
             cfg.mux_fec_config(),
+            cfg.io_channel_capacity,
         )?;
         let peer_addr = PeerAddr {
             local_spoof: cfg.pick_spoofed_ip(),
@@ -129,6 +130,7 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
                 sender.clone(),
                 peer_addr.clone(),
                 cfg.uplink_protocol,
+                cfg.io_channel_capacity,
             )?)
         } else {
             None
@@ -194,7 +196,7 @@ pub async fn run_server(cfg: Arc<Config>) -> Result<()> {
         log::warn!("mux/fec is ignored when using quic transport");
     }
 
-    let sender = RawSender::spawn()?;
+    let sender = RawSender::spawn(cfg.io_channel_capacity)?;
 
     let mut allowed = cfg.allowed_peers.clone();
     allowed.push(cfg.peer_real_ip);
@@ -210,6 +212,7 @@ pub async fn run_server(cfg: Arc<Config>) -> Result<()> {
             cfg.icmp_id,
             allowed,
             cfg.mux_fec_config(),
+            cfg.io_channel_capacity,
         )?;
         let peer_addr = PeerAddr {
             local_spoof: cfg.pick_spoofed_ip(),
@@ -224,6 +227,7 @@ pub async fn run_server(cfg: Arc<Config>) -> Result<()> {
                 sender.clone(),
                 peer_addr.clone(),
                 cfg.uplink_protocol,
+                cfg.io_channel_capacity,
             )?)
         } else {
             None

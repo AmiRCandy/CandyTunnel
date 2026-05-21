@@ -8,3 +8,5 @@ pub mod app;
 pub mod tun;
 pub mod tun_bridge;
 pub mod port_forward;
+pub mod tuning;
+pub mod logging;

@@ -39,6 +39,7 @@ struct Inner {
     max_udp:    usize,
     stream_buf: Mutex<BytesMut>,
     recv_tx:    mpsc::Sender<CandyPacket>,
+    io_capacity: usize,
 }
 
 pub fn spawn_quic_client(
@@ -75,6 +76,7 @@ pub fn spawn_quic_client(
         max_udp,
         stream_buf: Mutex::new(BytesMut::new()),
         recv_tx,
+        io_capacity: cfg.io_channel_capacity,
     });
 
     spawn_quic_tasks(inner.clone(), allowed, true);
@@ -109,6 +111,7 @@ pub fn spawn_quic_server(
         max_udp,
         stream_buf: Mutex::new(BytesMut::new()),
         recv_tx,
+        io_capacity: cfg.io_channel_capacity,
     });
 
     spawn_quic_tasks(inner.clone(), allowed, false);
@@ -168,7 +171,7 @@ impl QuicReceiver {
 }
 
 fn spawn_quic_tasks(inner: Arc<Inner>, allowed: Vec<Ipv4Addr>, is_client: bool) {
-    let mut receiver = match RawUdpReceiver::spawn(inner.data_port, allowed) {
+    let mut receiver = match RawUdpReceiver::spawn(inner.data_port, allowed, inner.io_capacity) {
         Ok(r) => r,
         Err(e) => {
             log::warn!("quic udp receiver failed: {}", e);
