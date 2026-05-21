@@ -74,12 +74,13 @@ pub async fn run_spoof_check(cfg: Arc<Config>, opts: CheckOptions) -> Result<()>
         let pending = pending.clone();
         let cfg = cfg.clone();
         let file = file.clone();
+        let file_err = file.clone();
         let timeout = opts.timeout;
         tasks.push(tokio::spawn(async move {
             let _permit = permit;
             if let Err(e) = check_one_ip(cfg, sender, pending, file, ip, timeout).await {
                 log::warn!("check {} failed: {}", ip, e);
-                let mut f = file.lock().await;
+                let mut f = file_err.lock().await;
                 let _ = f.write_all(format!("{} error\n", ip).as_bytes()).await;
                 let _ = f.flush().await;
             }

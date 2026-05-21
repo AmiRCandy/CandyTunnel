@@ -111,7 +111,7 @@ jobs:
             > **Note:** Both binaries require `CAP_NET_RAW` and `CAP_NET_ADMIN`
             > (or root) for raw sockets and TUN setup.
           files: |
-            CandyTunnel-linux-x86_64
+            CandyTunnel3-linux-x86_64
             CandyTunnel-client-linux-x86_64
             CandyTunnel-server-linux-x86_64
           draft: false
