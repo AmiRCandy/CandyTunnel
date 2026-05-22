@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
 use dashmap::DashMap;
+use pnet_packet::tcp::TcpFlags;
 use tokio::sync::{Mutex, Semaphore, oneshot};
 use tokio::io::AsyncWriteExt;
 
@@ -119,7 +120,7 @@ async fn check_one_ip(
     let (tx, rx) = oneshot::channel();
     pending.insert(tunnel_id, tx);
 
-    let out = build_out_packet(&cfg, spoof_ip, syn.encode())?;
+    let out = build_out_packet(&cfg, spoof_ip, syn.seq, syn.encode())?;
     let start = Instant::now();
     sender.send(out).await?;
 
@@ -148,7 +149,7 @@ async fn write_result(file: &Arc<Mutex<tokio::fs::File>>, ip: Ipv4Addr, latency_
     Ok(())
 }
 
-fn build_out_packet(cfg: &Config, spoof_ip: Ipv4Addr, payload: Bytes) -> Result<OutPacket> {
+fn build_out_packet(cfg: &Config, spoof_ip: Ipv4Addr, seq: u32, payload: Bytes) -> Result<OutPacket> {
     match cfg.uplink_protocol {
         TunnelProtocol::Udp => Ok(OutPacket::Udp {
             src_ip: spoof_ip,
@@ -158,12 +159,11 @@ fn build_out_packet(cfg: &Config, spoof_ip: Ipv4Addr, payload: Bytes) -> Result<
             payload,
         }),
         TunnelProtocol::Icmp => {
-            let seq = rand::random::<u16>();
             Ok(OutPacket::Icmp {
                 src_ip: spoof_ip,
                 dst_ip: cfg.peer_real_ip,
                 id: cfg.icmp_id,
-                seq,
+                seq: (seq & 0xffff) as u16,
                 payload,
             })
         }
@@ -172,6 +172,9 @@ fn build_out_packet(cfg: &Config, spoof_ip: Ipv4Addr, payload: Bytes) -> Result<
             dst_ip: cfg.peer_real_ip,
             src_port: cfg.data_port,
             dst_port: cfg.data_port,
+            seq,
+            ack: seq.wrapping_add(payload.len().max(1) as u32),
+            flags: (TcpFlags::PSH | TcpFlags::ACK) as u8,
             payload,
         }),
         TunnelProtocol::Quic => bail!("check mode does not support quic"),

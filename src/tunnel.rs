@@ -45,6 +45,9 @@ struct Tunnel {
     id:          u32,
     state:       TunnelState,
     send_next:   u32,
+    tcp_seq_next: u32,
+    tcp_ack_next: u32,
+    icmp_seq_next: u16,
     /// Deliver received application data to the owner of this tunnel.
     app_tx:      mpsc::Sender<Bytes>,
     last_active: Instant,
@@ -64,6 +67,9 @@ impl Tunnel {
             id,
             state,
             send_next:   init_seq,
+            tcp_seq_next: rand::random::<u32>(),
+            tcp_ack_next: rand::random::<u32>(),
+            icmp_seq_next: rand::random::<u16>(),
             app_tx,
             last_active: Instant::now(),
             last_heartbeat_sent: Instant::now(),
@@ -460,7 +466,15 @@ impl TunnelManager {
                         payload:  enc,
                     },
                     TunnelProtocol::Icmp => {
-                        let seq = (pkt.seq & 0xffff) as u16;
+                        let seq = match self.0.tunnels.get(&pkt.tunnel_id) {
+                            Some(tunnel) => {
+                                let mut t = tunnel.lock().await;
+                                let s = t.icmp_seq_next;
+                                t.icmp_seq_next = t.icmp_seq_next.wrapping_add(1);
+                                s
+                            }
+                            None => (pkt.seq & 0xffff) as u16,
+                        };
                         OutPacket::Icmp {
                             src_ip:  addr.local_spoof,
                             dst_ip:  addr.peer_real,
@@ -469,13 +483,30 @@ impl TunnelManager {
                             payload: enc,
                         }
                     }
-                    TunnelProtocol::Tcp => OutPacket::Tcp {
-                        src_ip:   addr.local_spoof,
-                        dst_ip:   addr.peer_real,
-                        src_port: addr.data_port,
-                        dst_port: addr.data_port,
-                        payload:  enc,
-                    },
+                    TunnelProtocol::Tcp => {
+                        let (seq, ack) = match self.0.tunnels.get(&pkt.tunnel_id) {
+                            Some(tunnel) => {
+                                let mut t = tunnel.lock().await;
+                                let s = t.tcp_seq_next;
+                                let a = t.tcp_ack_next;
+                                let inc = (enc.len().max(1)) as u32;
+                                t.tcp_seq_next = t.tcp_seq_next.wrapping_add(inc);
+                                t.tcp_ack_next = t.tcp_ack_next.wrapping_add(1);
+                                (s, a)
+                            }
+                            None => (pkt.seq, 0),
+                        };
+                        OutPacket::Tcp {
+                            src_ip:   addr.local_spoof,
+                            dst_ip:   addr.peer_real,
+                            src_port: addr.data_port,
+                            dst_port: addr.data_port,
+                            seq,
+                            ack,
+                            flags:    (pnet_packet::tcp::TcpFlags::PSH | pnet_packet::tcp::TcpFlags::ACK) as u8,
+                            payload:  enc,
+                        }
+                    }
                     TunnelProtocol::Quic => {
                         return Err(anyhow!("quic sender used with raw transport"));
                     }

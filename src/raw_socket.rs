@@ -24,7 +24,7 @@ use pnet_packet::icmp::{
 };
 use pnet_packet::ip::IpNextHeaderProtocols;
 use pnet_packet::ipv4::{Ipv4Flags, MutableIpv4Packet};
-use pnet_packet::tcp::{MutableTcpPacket, TcpFlags};
+use pnet_packet::tcp::MutableTcpPacket;
 use pnet_packet::udp::MutableUdpPacket;
 use pnet_packet::Packet;
 use async_channel as mpsc;
@@ -78,6 +78,9 @@ pub enum OutPacket {
         dst_ip:   Ipv4Addr,
         src_port: u16,
         dst_port: u16,
+        seq:      u32,
+        ack:      u32,
+        flags:    u8,
         payload:  Bytes,
     },
 }
@@ -193,6 +196,17 @@ impl RawReceiver {
                     })
                     .context("spawn icmp recv thread")?;
             }
+            TunnelProtocol::Tcp => {
+                let tcp_fd = create_raw_recv_socket(libc::IPPROTO_TCP as libc::c_int)?;
+                let tx2      = tx;
+                let allowed2 = allowed;
+                std::thread::Builder::new()
+                    .name("raw-recv-tcp".into())
+                    .spawn(move || {
+                        tcp_recv_loop(tcp_fd, data_port, &allowed2, tx2);
+                    })
+                    .context("spawn tcp recv thread")?;
+            }
             TunnelProtocol::Quic => {
                 bail!("raw receiver does not support quic");
             }
@@ -275,10 +289,7 @@ fn send_out_packet(fd: RawFd, out: OutPacket) -> Result<()> {
             let raw = build_icmp_echo(src_ip, dst_ip, id, seq, &payload, true);
             raw_sendto(fd, &raw, dst_ip)
         }
-        OutPacket::Tcp { src_ip, dst_ip, src_port, dst_port, payload } => {
-            let seq = rand::random::<u32>();
-            let ack = 0u32;
-            let flags = TcpFlags::PSH | TcpFlags::ACK;
+        OutPacket::Tcp { src_ip, dst_ip, src_port, dst_port, seq, ack, flags, payload } => {
             let raw = build_tcp_packet(src_ip, dst_ip, src_port, dst_port, seq, ack, flags, &payload);
             raw_sendto(fd, &raw, dst_ip)
         }
@@ -625,7 +636,7 @@ pub fn build_tcp_packet(
     dst_port: u16,
     seq:      u32,
     ack:      u32,
-    flags:    u16,
+    flags:    u8,
     payload:  &[u8],
 ) -> Vec<u8> {
     let tcp_total = TCP_HDR_LEN + payload.len();
