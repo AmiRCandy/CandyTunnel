@@ -77,7 +77,9 @@ On Linux, the client automatically installs iptables NAT rules for
 
 ### Spoofed IP Check Mode
 
-The client can run a latency sweep over a list of spoofed source IPs. The
+The client can run a latency sweep over a list of spoofed source IPs. It uses
+the configured uplink/downlink protocol (UDP/ICMP/TCP; QUIC is not supported).
+The
 server must allow any source IPs during the check so it can respond to the
 spoofed addresses.
 
@@ -110,10 +112,10 @@ Output format (`latency.txt`):
 | `spoofed_ip` | both | The fake source IP for outgoing packets |
 | `peer_spoofed_ip` | both | The fake source IP the peer uses |
 | `spoofed_ip_pool` | both | Optional pool of source IPs to rotate |
-| `uplink_protocol` | both | Transport used for packets sent by this node (`udp`, `icmp`, or `quic`) |
-| `downlink_protocol` | both | Transport used for packets received by this node (`udp`, `icmp`, or `quic`) |
+| `uplink_protocol` | both | Transport used for packets sent by this node (`udp`, `icmp`, `tcp`, or `quic`) |
+| `downlink_protocol` | both | Transport used for packets received by this node (`udp`, `icmp`, `tcp`, or `quic`) |
 | `protocol` | both | Legacy single transport setting; if present, applies to both directions |
-| `data_port` | both | UDP port for the data channel (must match when using UDP) |
+| `data_port` | both | UDP/TCP port for the data channel (must match when using UDP/TCP) |
 | `enable_multiplex` | both | Enable multiplexing for UDP/ICMP (default `false`) |
 | `multiplex_flush_ms` | both | Max wait before flushing a mux batch (ms) |
 | `multiplex_max_payload` | both | Max UDP/ICMP payload size for mux frames (bytes) |
@@ -148,7 +150,7 @@ Output format (`latency.txt`):
 
 **Note**: Both client and server configurations must match on critical fields like `uplink_protocol`/`downlink_protocol`, `data_port`, `icmp_id`, and `pre_shared_key` for the tunnel to work properly. For asymmetric setups, each side's uplink must match the peer's downlink.
 **Note**: QUIC requires `uplink_protocol = "quic"` and `downlink_protocol = "quic"` on both client and server.
-**Note**: Multiplexing/FEC are applied only for UDP/ICMP transports (not QUIC).
+**Note**: Multiplexing/FEC are applied only for UDP/ICMP transports (not TCP or QUIC).
 **Note**: `tun_ip` and `tun_peer_ip` must be swapped between client and server.
 **Note**: The TUN tunnel forwards IPv4 packets only (IPv6 is dropped).
 

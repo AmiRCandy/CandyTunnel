@@ -2,10 +2,12 @@
 //!
 //! Provides two abstractions:
 //!
-//! - [`RawSender`] – builds and transmits spoofed IPv4/UDP or IPv4/ICMP packets
+//! - [`RawSender`] – builds and transmits spoofed IPv4/UDP, IPv4/ICMP, or
+//!   IPv4/TCP packets
 //!   via a `SOCK_RAW | IPPROTO_RAW` socket with `IP_HDRINCL`.
-//! - [`RawReceiver`] – receives raw IP packets from a `SOCK_RAW | IPPROTO_UDP`
-//!   or `SOCK_RAW | IPPROTO_ICMP` socket and demultiplexes them into
+//! - [`RawReceiver`] – receives raw IP packets from a `SOCK_RAW | IPPROTO_UDP`,
+//!   `SOCK_RAW | IPPROTO_ICMP`, or `SOCK_RAW | IPPROTO_TCP` socket and
+//!   demultiplexes them into
 //!   `CandyPacket`s.
 //!
 //! Both types are bridge objects between the blocking raw-socket world and the
@@ -22,6 +24,7 @@ use pnet_packet::icmp::{
 };
 use pnet_packet::ip::IpNextHeaderProtocols;
 use pnet_packet::ipv4::{Ipv4Flags, MutableIpv4Packet};
+use pnet_packet::tcp::{MutableTcpPacket, TcpFlags};
 use pnet_packet::udp::MutableUdpPacket;
 use pnet_packet::Packet;
 use async_channel as mpsc;
@@ -34,6 +37,7 @@ use crate::mux_fec::{decode_packets_from_frame, decode_payload, FecDecoder, MuxF
 
 const IP_HDR_LEN: usize = 20;
 const UDP_HDR_LEN: usize = 8;
+const TCP_HDR_LEN: usize = 20;
 const ICMP_ECHO_HDR_LEN: usize = 8;
 
 /// IP TTL for spoofed packets.
@@ -67,6 +71,14 @@ pub enum OutPacket {
         id:      u16,
         seq:     u16,
         payload: Bytes,
+    },
+    /// Send a TCP packet carrying `payload` on the data channel.
+    Tcp {
+        src_ip:   Ipv4Addr,
+        dst_ip:   Ipv4Addr,
+        src_port: u16,
+        dst_port: u16,
+        payload:  Bytes,
     },
 }
 
@@ -261,6 +273,13 @@ fn send_out_packet(fd: RawFd, out: OutPacket) -> Result<()> {
         }
         OutPacket::IcmpReply { src_ip, dst_ip, id, seq, payload } => {
             let raw = build_icmp_echo(src_ip, dst_ip, id, seq, &payload, true);
+            raw_sendto(fd, &raw, dst_ip)
+        }
+        OutPacket::Tcp { src_ip, dst_ip, src_port, dst_port, payload } => {
+            let seq = rand::random::<u32>();
+            let ack = 0u32;
+            let flags = TcpFlags::PSH | TcpFlags::ACK;
+            let raw = build_tcp_packet(src_ip, dst_ip, src_port, dst_port, seq, ack, flags, &payload);
             raw_sendto(fd, &raw, dst_ip)
         }
     }
@@ -458,6 +477,53 @@ fn icmp_recv_loop(
     }
 }
 
+fn tcp_recv_loop(
+    fd:        RawFd,
+    data_port: u16,
+    allowed:   &[Ipv4Addr],
+    tx:        mpsc::Sender<InPacket>,
+) {
+    let mut buf = vec![0u8; 65535];
+    loop {
+        let (n, src_ip) = match raw_recvfrom(fd, &mut buf) {
+            Ok(v)  => v,
+            Err(e) => { log::warn!("tcp recvfrom: {}", e); continue; }
+        };
+        let data = &buf[..n];
+
+        if !is_allowed(src_ip, allowed) {
+            continue;
+        }
+
+        let ihl = ((data[0] & 0x0f) as usize) * 4;
+        if data.len() < ihl + TCP_HDR_LEN {
+            continue;
+        }
+        let tcp_data = &data[ihl..];
+        let tcp = match pnet_packet::tcp::TcpPacket::new(tcp_data) {
+            Some(p) => p,
+            None => continue,
+        };
+
+        let dst_port = tcp.get_destination();
+        if dst_port != data_port {
+            continue;
+        }
+
+        let payload = tcp.payload();
+        if payload.is_empty() {
+            continue;
+        }
+
+        match CandyPacket::decode(Bytes::copy_from_slice(payload)) {
+            Ok(pkt) => {
+                let _ = tx.send_blocking(InPacket { src_ip, pkt });
+            }
+            Err(e) => log::trace!("tcp decode: {}", e),
+        }
+    }
+}
+
 fn raw_recvfrom(fd: RawFd, buf: &mut [u8]) -> Result<(usize, Ipv4Addr)> {
     let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
     let mut addrlen = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
@@ -548,6 +614,41 @@ pub fn build_icmp_echo(
     }
 
     fill_ipv4_header(&mut buf, src_ip, dst_ip, IpNextHeaderProtocols::Icmp, ip_total);
+    buf
+}
+
+/// Build a spoofed IPv4/TCP packet.
+pub fn build_tcp_packet(
+    src_ip:   Ipv4Addr,
+    dst_ip:   Ipv4Addr,
+    src_port: u16,
+    dst_port: u16,
+    seq:      u32,
+    ack:      u32,
+    flags:    u16,
+    payload:  &[u8],
+) -> Vec<u8> {
+    let tcp_total = TCP_HDR_LEN + payload.len();
+    let ip_total = IP_HDR_LEN + tcp_total;
+
+    let mut buf = vec![0u8; ip_total];
+
+    {
+        let tcp_buf = &mut buf[IP_HDR_LEN..];
+        let mut pkt = MutableTcpPacket::new(tcp_buf).unwrap();
+        pkt.set_source(src_port);
+        pkt.set_destination(dst_port);
+        pkt.set_sequence(seq);
+        pkt.set_acknowledgement(ack);
+        pkt.set_data_offset(5);
+        pkt.set_flags(flags);
+        pkt.set_window(65535);
+        pkt.set_payload(payload);
+        let cksum = pnet_packet::tcp::ipv4_checksum(&pkt.to_immutable(), &src_ip, &dst_ip);
+        pkt.set_checksum(cksum);
+    }
+
+    fill_ipv4_header(&mut buf, src_ip, dst_ip, IpNextHeaderProtocols::Tcp, ip_total);
     buf
 }
 

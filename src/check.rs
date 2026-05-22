@@ -167,6 +167,13 @@ fn build_out_packet(cfg: &Config, spoof_ip: Ipv4Addr, payload: Bytes) -> Result<
                 payload,
             })
         }
+        TunnelProtocol::Tcp => Ok(OutPacket::Tcp {
+            src_ip: spoof_ip,
+            dst_ip: cfg.peer_real_ip,
+            src_port: cfg.data_port,
+            dst_port: cfg.data_port,
+            payload,
+        }),
         TunnelProtocol::Quic => bail!("check mode does not support quic"),
     }
 }

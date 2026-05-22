@@ -30,14 +30,14 @@ peer_spoofed_ip = "1.2.3.4"
 # ─────────────────────────────────────────────────────────────────────────────
 
 # Transport protocol used for packets sent by this client.
-# Options: "udp", "icmp", "quic"
+# Options: "udp", "icmp", "tcp", "quic"
 uplink_protocol = "udp"
 
 # Transport protocol used for packets received by this client.
-# Options: "udp", "icmp", "quic"
+# Options: "udp", "icmp", "tcp", "quic"
 downlink_protocol = "udp"
 
-# UDP port for the data channel.  Must match server.
+# UDP/TCP port for the data channel.  Must match server.
 data_port = 51820
 
 # Mux/FEC settings (UDP/ICMP only).

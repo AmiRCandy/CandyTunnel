@@ -14,6 +14,7 @@ use crate::mux_fec::MuxFecConfig;
 pub enum TunnelProtocol {
     Udp,
     Icmp,
+    Tcp,
     Quic,
 }
 
@@ -59,7 +60,7 @@ pub struct Config {
     /// Transport protocol used for packets received by this node.
     pub downlink_protocol: TunnelProtocol,
 
-    /// UDP destination port used for the data channel.
+    /// UDP/TCP destination port used for the data channel.
     pub data_port: u16,
 
     /// Enable multiplexing for UDP/ICMP transports.

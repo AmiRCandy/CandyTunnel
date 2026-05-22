@@ -98,6 +98,9 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
     if use_quic && cfg.mux_fec_config().is_enabled() {
         log::warn!("mux/fec is ignored when using quic transport");
     }
+    if cfg.uplink_protocol == TunnelProtocol::Tcp && cfg.mux_fec_config().is_enabled() {
+        log::warn!("mux/fec is ignored when using tcp transport");
+    }
 
     let sender = RawSender::spawn(cfg.io_channel_capacity)?;
 
@@ -124,7 +127,8 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
             icmp_id:     cfg.icmp_id,
             is_server:   false,
         };
-        let mux_fec = if cfg.mux_fec_config().is_enabled() {
+        let mux_fec = if cfg.mux_fec_config().is_enabled()
+            && matches!(cfg.uplink_protocol, TunnelProtocol::Udp | TunnelProtocol::Icmp) {
             Some(crate::mux_fec::MuxFecSender::spawn(
                 cfg.mux_fec_config(),
                 sender.clone(),
@@ -195,6 +199,9 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
     if use_quic && cfg.mux_fec_config().is_enabled() {
         log::warn!("mux/fec is ignored when using quic transport");
     }
+    if cfg.uplink_protocol == TunnelProtocol::Tcp && cfg.mux_fec_config().is_enabled() {
+        log::warn!("mux/fec is ignored when using tcp transport");
+    }
 
     let sender = RawSender::spawn(cfg.io_channel_capacity)?;
 
@@ -223,7 +230,8 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
             icmp_id:     cfg.icmp_id,
             is_server:   true,
         };
-        let mux_fec = if cfg.mux_fec_config().is_enabled() {
+        let mux_fec = if cfg.mux_fec_config().is_enabled()
+            && matches!(cfg.uplink_protocol, TunnelProtocol::Udp | TunnelProtocol::Icmp) {
             Some(crate::mux_fec::MuxFecSender::spawn(
                 cfg.mux_fec_config(),
                 sender.clone(),

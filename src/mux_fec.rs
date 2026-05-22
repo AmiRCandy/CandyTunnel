@@ -523,6 +523,9 @@ impl Encoder {
                     payload,
                 }
             }
+            crate::config::TunnelProtocol::Tcp => {
+                return Err(anyhow!("mux/fec sender used with tcp"));
+            }
             crate::config::TunnelProtocol::Quic => {
                 return Err(anyhow!("mux/fec sender used with quic"));
             }

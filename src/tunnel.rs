@@ -469,6 +469,13 @@ impl TunnelManager {
                             payload: enc,
                         }
                     }
+                    TunnelProtocol::Tcp => OutPacket::Tcp {
+                        src_ip:   addr.local_spoof,
+                        dst_ip:   addr.peer_real,
+                        src_port: addr.data_port,
+                        dst_port: addr.data_port,
+                        payload:  enc,
+                    },
                     TunnelProtocol::Quic => {
                         return Err(anyhow!("quic sender used with raw transport"));
                     }
