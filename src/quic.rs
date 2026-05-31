@@ -14,7 +14,7 @@ use bytes::{Buf, BufMut, Bytes, BytesMut};
 
 use crate::config::Config;
 use crate::packet::CandyPacket;
-use crate::raw_socket::{InPacket, OutPacket, RawSender, RawUdpReceiver, UdpDatagram};
+use crate::raw_socket::{InPacket, OutPacket, PortFilter, RawSender, RawUdpReceiver, UdpDatagram};
 
 const STREAM_ID: u64 = 0;
 
@@ -171,7 +171,8 @@ impl QuicReceiver {
 }
 
 fn spawn_quic_tasks(inner: Arc<Inner>, allowed: Vec<Ipv4Addr>, is_client: bool) {
-    let mut receiver = match RawUdpReceiver::spawn(inner.data_port, allowed, inner.io_capacity) {
+    let port_filter = PortFilter::new(inner.data_port, None);
+    let mut receiver = match RawUdpReceiver::spawn(port_filter, allowed, inner.io_capacity) {
         Ok(r) => r,
         Err(e) => {
             log::warn!("quic udp receiver failed: {}", e);

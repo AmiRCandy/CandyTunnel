@@ -14,8 +14,10 @@
 //! async task graph.  Each spawns background `std::thread`s that communicate
 //! through `async-channel` channels.
 
+use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use std::os::unix::io::RawFd;
+use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
@@ -103,6 +105,35 @@ pub struct UdpDatagram {
     pub payload:  Bytes,
 }
 
+// ── Port filtering ───────────────────────────────────────────────────────────
+
+#[derive(Clone)]
+pub struct PortFilter {
+    single: u16,
+    set: Option<Arc<HashSet<u16>>>,
+}
+
+impl PortFilter {
+    pub fn new(single: u16, pool: Option<Arc<Vec<u16>>>) -> Self {
+        let set = pool.and_then(|ports| {
+            if ports.is_empty() {
+                None
+            } else {
+                Some(Arc::new(ports.iter().copied().collect()))
+            }
+        });
+        Self { single, set }
+    }
+
+    pub fn matches(&self, port: u16) -> bool {
+        if let Some(set) = &self.set {
+            set.contains(&port)
+        } else {
+            port == self.single
+        }
+    }
+}
+
 // ── RawSender ────────────────────────────────────────────────────────────────
 
 /// Sends spoofed IPv4 packets using a background thread.
@@ -162,7 +193,7 @@ impl RawReceiver {
     /// `allowed` – set of peer IPs whose packets are trusted.
     pub fn spawn(
         protocol:    TunnelProtocol,
-        data_port:   u16,
+        port_filter: PortFilter,
         icmp_id:     u16,
         allowed:     Vec<Ipv4Addr>,
         mux_fec:     MuxFecConfig,
@@ -177,10 +208,11 @@ impl RawReceiver {
                 let tx2      = tx;
                 let allowed2 = allowed;
                 let mux_fec2 = mux_fec.clone();
+                let port_filter2 = port_filter.clone();
                 std::thread::Builder::new()
                     .name("raw-recv-udp".into())
                     .spawn(move || {
-                        udp_recv_loop(udp_fd, data_port, &allowed2, tx2, mux_fec2);
+                        udp_recv_loop(udp_fd, port_filter2, &allowed2, tx2, mux_fec2);
                     })
                     .context("spawn udp recv thread")?;
             }
@@ -200,10 +232,11 @@ impl RawReceiver {
                 let tcp_fd = create_raw_recv_socket(libc::IPPROTO_TCP as libc::c_int)?;
                 let tx2      = tx;
                 let allowed2 = allowed;
+                let port_filter2 = port_filter.clone();
                 std::thread::Builder::new()
                     .name("raw-recv-tcp".into())
                     .spawn(move || {
-                        tcp_recv_loop(tcp_fd, data_port, &allowed2, tx2);
+                        tcp_recv_loop(tcp_fd, port_filter2, &allowed2, tx2);
                     })
                     .context("spawn tcp recv thread")?;
             }
@@ -223,14 +256,14 @@ impl RawReceiver {
 
 impl RawUdpReceiver {
     /// Spawn background thread for UDP payload reception.
-    pub fn spawn(data_port: u16, allowed: Vec<Ipv4Addr>, capacity: usize) -> Result<Self> {
+    pub fn spawn(port_filter: PortFilter, allowed: Vec<Ipv4Addr>, capacity: usize) -> Result<Self> {
         let cap = capacity.max(1);
         let (tx, rx): (mpsc::Sender<UdpDatagram>, mpsc::Receiver<UdpDatagram>) = mpsc::bounded(cap);
         let udp_fd = create_raw_recv_socket(libc::IPPROTO_UDP as libc::c_int)?;
         std::thread::Builder::new()
             .name("raw-recv-udp-raw".into())
             .spawn(move || {
-                udp_payload_loop(udp_fd, data_port, &allowed, tx);
+                udp_payload_loop(udp_fd, port_filter, &allowed, tx);
             })
             .context("spawn udp raw recv thread")?;
 
@@ -322,7 +355,7 @@ fn raw_sendto(fd: RawFd, data: &[u8], dst: Ipv4Addr) -> Result<()> {
 
 fn udp_recv_loop(
     fd:        RawFd,
-    data_port: u16,
+    port_filter: PortFilter,
     allowed:   &[Ipv4Addr],
     tx:        mpsc::Sender<InPacket>,
     mux_fec:   MuxFecConfig,
@@ -350,7 +383,7 @@ fn udp_recv_loop(
 
         // Check destination port
         let dst_port = u16::from_be_bytes([udp_data[2], udp_data[3]]);
-        if dst_port != data_port {
+        if !port_filter.matches(dst_port) {
             continue;
         }
 
@@ -384,7 +417,7 @@ fn udp_recv_loop(
 
 fn udp_payload_loop(
     fd:        RawFd,
-    data_port: u16,
+    port_filter: PortFilter,
     allowed:   &[Ipv4Addr],
     tx:        mpsc::Sender<UdpDatagram>,
 ) {
@@ -408,7 +441,7 @@ fn udp_payload_loop(
 
         let src_port = u16::from_be_bytes([udp_data[0], udp_data[1]]);
         let dst_port = u16::from_be_bytes([udp_data[2], udp_data[3]]);
-        if dst_port != data_port {
+        if !port_filter.matches(dst_port) {
             continue;
         }
 
@@ -490,7 +523,7 @@ fn icmp_recv_loop(
 
 fn tcp_recv_loop(
     fd:        RawFd,
-    data_port: u16,
+    port_filter: PortFilter,
     allowed:   &[Ipv4Addr],
     tx:        mpsc::Sender<InPacket>,
 ) {
@@ -517,7 +550,7 @@ fn tcp_recv_loop(
         };
 
         let dst_port = tcp.get_destination();
-        if dst_port != data_port {
+        if !port_filter.matches(dst_port) {
             continue;
         }
 

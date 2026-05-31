@@ -40,6 +40,9 @@ downlink_protocol = "udp"
 # UDP/TCP port for the data channel.  Must match server.
 data_port = 51820
 
+# Randomize data port per packet (UDP/TCP only).
+shuffle_data_port = false
+
 # Mux/FEC settings (UDP/ICMP only).
 enable_multiplex = false
 multiplex_flush_ms = 2

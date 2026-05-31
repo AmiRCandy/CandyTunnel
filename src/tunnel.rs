@@ -109,10 +109,18 @@ pub struct PeerAddr {
     pub peer_real:   Ipv4Addr,
     /// UDP destination port for the data channel.
     pub data_port:   u16,
+    /// Optional shuffled data port pool (UDP/TCP only).
+    pub data_ports:  Option<std::sync::Arc<Vec<u16>>>,
     /// ICMP echo identifier for the control channel.
     pub icmp_id:     u16,
     /// Whether this endpoint is running in server mode.
     pub is_server:   bool,
+}
+
+impl PeerAddr {
+    pub fn pick_data_port(&self) -> u16 {
+        crate::config::pick_data_port(self.data_port, &self.data_ports)
+    }
 }
 
 // ── TunnelManager ─────────────────────────────────────────────────────────────
@@ -461,8 +469,8 @@ impl TunnelManager {
                     TunnelProtocol::Udp => OutPacket::Udp {
                         src_ip:   addr.local_spoof,
                         dst_ip:   addr.peer_real,
-                        src_port: addr.data_port,
-                        dst_port: addr.data_port,
+                        src_port: addr.pick_data_port(),
+                        dst_port: addr.pick_data_port(),
                         payload:  enc,
                     },
                     TunnelProtocol::Icmp => {
@@ -499,8 +507,8 @@ impl TunnelManager {
                         OutPacket::Tcp {
                             src_ip:   addr.local_spoof,
                             dst_ip:   addr.peer_real,
-                            src_port: addr.data_port,
-                            dst_port: addr.data_port,
+                            src_port: addr.pick_data_port(),
+                            dst_port: addr.pick_data_port(),
                             seq,
                             ack,
                             flags:    (pnet_packet::tcp::TcpFlags::PSH | pnet_packet::tcp::TcpFlags::ACK) as u8,

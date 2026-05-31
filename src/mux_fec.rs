@@ -508,8 +508,8 @@ impl Encoder {
             crate::config::TunnelProtocol::Udp => OutPacket::Udp {
                 src_ip: self.addr.local_spoof,
                 dst_ip: self.addr.peer_real,
-                src_port: self.addr.data_port,
-                dst_port: self.addr.data_port,
+                src_port: self.addr.pick_data_port(),
+                dst_port: self.addr.pick_data_port(),
                 payload,
             },
             crate::config::TunnelProtocol::Icmp => {

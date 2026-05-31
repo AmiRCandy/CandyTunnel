@@ -3,9 +3,15 @@
 //! Both client and server share this configuration schema. Load with
 //! `Config::from_file("config/client.toml")`.
 
-use std::net::Ipv4Addr;
+use std::collections::HashSet;
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, UdpSocket};
+use std::sync::Arc;
 
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
+use rand::seq::SliceRandom;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use crate::mux_fec::MuxFecConfig;
 
@@ -62,6 +68,9 @@ pub struct Config {
 
     /// UDP/TCP destination port used for the data channel.
     pub data_port: u16,
+
+    /// Enable random data port selection per packet (UDP/TCP only).
+    pub shuffle_data_port: bool,
 
     /// Enable multiplexing for UDP/ICMP transports.
     pub enable_multiplex: bool,
@@ -235,6 +244,8 @@ struct ConfigFile {
     forward_ports: Vec<u16>,
     #[serde(default = "default_forward_port")]
     forward_port: u16,
+    #[serde(default = "default_shuffle_data_port")]
+    shuffle_data_port: bool,
 }
 
 fn default_tunnel_count() -> usize { 4 }
@@ -246,6 +257,7 @@ fn default_tun_netmask() -> Ipv4Addr { Ipv4Addr::new(255, 255, 255, 252) }
 fn default_tun_mtu() -> usize { default_mtu() }
 fn default_channel_capacity() -> usize { 4096 }
 fn default_forward_port() -> u16 { 0 }
+fn default_shuffle_data_port() -> bool { false }
 fn default_quic_server_name() -> String { "CandyTunnel".to_string() }
 fn default_quic_cert() -> String { "config/quic_cert.pem".to_string() }
 fn default_quic_key() -> String { "config/quic_key.pem".to_string() }
@@ -261,6 +273,11 @@ fn default_multiplex_max_payload() -> usize { 1200 }
 fn default_fec_group_size() -> u8 { 4 }
 fn default_io_channel_capacity() -> usize { 4096 }
 fn default_runtime_worker_threads() -> usize { 0 }
+
+const SHUFFLE_PORT_MIN: u16 = 49152;
+const SHUFFLE_PORT_MAX: u16 = 65535;
+const SHUFFLE_PORT_POOL_SIZE: usize = 512;
+const SHUFFLE_PORT_ATTEMPTS: usize = SHUFFLE_PORT_POOL_SIZE * 20;
 
 impl Config {
     /// Load configuration from a TOML file.
@@ -282,6 +299,7 @@ impl Config {
             uplink_protocol: raw.uplink_protocol.unwrap_or(fallback_protocol),
             downlink_protocol: raw.downlink_protocol.unwrap_or(fallback_protocol),
             data_port: raw.data_port,
+            shuffle_data_port: raw.shuffle_data_port,
             enable_multiplex: raw.enable_multiplex,
             multiplex_flush_ms: raw.multiplex_flush_ms,
             multiplex_max_payload: raw.multiplex_max_payload,
@@ -313,7 +331,59 @@ impl Config {
             runtime_worker_threads: raw.runtime_worker_threads,
             forward_ports: raw.forward_ports,
             forward_port: raw.forward_port,
+            shuffle_data_port: raw.shuffle_data_port,
         })
+    }
+
+    /// Build a deterministic pool of data ports for shuffle mode.
+    pub fn build_data_port_pool(&self) -> anyhow::Result<Option<Arc<Vec<u16>>>> {
+        if !self.shuffle_data_port {
+            return Ok(None);
+        }
+
+        let mut hasher = Sha256::new();
+        hasher.update(self.pre_shared_key.as_bytes());
+        hasher.update(self.data_port.to_be_bytes());
+        let seed = hasher.finalize();
+        let mut seed_bytes = [0u8; 32];
+        seed_bytes.copy_from_slice(&seed);
+        let mut rng = StdRng::from_seed(seed_bytes);
+
+        let mut ports = Vec::with_capacity(SHUFFLE_PORT_POOL_SIZE);
+        let mut seen = HashSet::with_capacity(SHUFFLE_PORT_POOL_SIZE * 2);
+
+        for _ in 0..SHUFFLE_PORT_ATTEMPTS {
+            let port = rng.gen_range(SHUFFLE_PORT_MIN..=SHUFFLE_PORT_MAX);
+            if seen.insert(port) {
+                ports.push(port);
+                if ports.len() >= SHUFFLE_PORT_POOL_SIZE {
+                    break;
+                }
+            }
+        }
+
+        if ports.is_empty() {
+            anyhow::bail!("shuffle_data_port enabled but no ports were generated");
+        }
+
+        let mut unavailable = Vec::new();
+        for port in &ports {
+            if !is_port_available(self.real_ip, *port) {
+                unavailable.push(*port);
+            }
+        }
+
+        if !unavailable.is_empty() {
+            let sample: Vec<u16> = unavailable.iter().copied().take(8).collect();
+            anyhow::bail!(
+                "shuffle_data_port enabled but {} ports are unavailable on {} (sample: {:?})",
+                unavailable.len(),
+                self.real_ip,
+                sample
+            );
+        }
+
+        Ok(Some(Arc::new(ports)))
     }
 
     /// Returns true if `ip` is a trusted peer address.
@@ -329,7 +399,6 @@ impl Config {
         if self.spoofed_ip_pool.is_empty() {
             return self.spoofed_ip;
         }
-        use rand::seq::SliceRandom;
         *self
             .spoofed_ip_pool
             .choose(&mut rand::thread_rng())
@@ -361,4 +430,23 @@ impl Config {
             fec_group_size: self.fec_group_size,
         }
     }
+}
+
+pub fn pick_data_port(data_port: u16, pool: &Option<Arc<Vec<u16>>>) -> u16 {
+    if let Some(ports) = pool {
+        if let Some(port) = ports.choose(&mut rand::thread_rng()).copied() {
+            return port;
+        }
+    }
+    data_port
+}
+
+fn is_port_available(ip: Ipv4Addr, port: u16) -> bool {
+    let addr = SocketAddrV4::new(ip, port);
+    let tcp_ok = TcpListener::bind(addr).is_ok();
+    if !tcp_ok {
+        return false;
+    }
+    let udp_ok = UdpSocket::bind(addr).is_ok();
+    tcp_ok && udp_ok
 }

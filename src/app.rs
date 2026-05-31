@@ -15,7 +15,7 @@ use sha2::Sha256;
 use crate::config::{Config, TunnelProtocol};
 use crate::port_forward::PortForwardGuard;
 use crate::quic::{spawn_quic_client, spawn_quic_server};
-use crate::raw_socket::{RawReceiver, RawSender};
+use crate::raw_socket::{PortFilter, RawReceiver, RawSender};
 use crate::tun::TunDevice;
 use crate::tun_bridge::{
     run_tun_reader, spawn_tun_writer, spawn_tunnel_to_tun, TunnelPool,
@@ -101,6 +101,12 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
     if cfg.uplink_protocol == TunnelProtocol::Tcp && cfg.mux_fec_config().is_enabled() {
         log::warn!("mux/fec is ignored when using tcp transport");
     }
+    if use_quic && cfg.shuffle_data_port {
+        bail!("shuffle_data_port is not supported with quic transport");
+    }
+
+    let data_ports = cfg.build_data_port_pool()?;
+    let port_filter = PortFilter::new(cfg.data_port, data_ports.clone());
 
     let sender = RawSender::spawn(cfg.io_channel_capacity)?;
 
@@ -114,7 +120,7 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
     } else {
         let rx = RawReceiver::spawn(
             cfg.downlink_protocol,
-            cfg.data_port,
+            port_filter,
             cfg.icmp_id,
             allowed,
             cfg.mux_fec_config(),
@@ -124,6 +130,7 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
             local_spoof: cfg.pick_spoofed_ip(),
             peer_real:   cfg.peer_real_ip,
             data_port:   cfg.data_port,
+            data_ports:  data_ports.clone(),
             icmp_id:     cfg.icmp_id,
             is_server:   false,
         };
@@ -202,6 +209,12 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
     if cfg.uplink_protocol == TunnelProtocol::Tcp && cfg.mux_fec_config().is_enabled() {
         log::warn!("mux/fec is ignored when using tcp transport");
     }
+    if use_quic && cfg.shuffle_data_port {
+        bail!("shuffle_data_port is not supported with quic transport");
+    }
+
+    let data_ports = cfg.build_data_port_pool()?;
+    let port_filter = PortFilter::new(cfg.data_port, data_ports.clone());
 
     let sender = RawSender::spawn(cfg.io_channel_capacity)?;
 
@@ -217,7 +230,7 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
     } else {
         let rx = RawReceiver::spawn(
             cfg.downlink_protocol,
-            cfg.data_port,
+            port_filter,
             cfg.icmp_id,
             allowed,
             cfg.mux_fec_config(),
@@ -227,6 +240,7 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
             local_spoof: cfg.pick_spoofed_ip(),
             peer_real:   cfg.peer_real_ip,
             data_port:   cfg.data_port,
+            data_ports:  data_ports.clone(),
             icmp_id:     cfg.icmp_id,
             is_server:   true,
         };
