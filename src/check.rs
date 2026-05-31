@@ -80,6 +80,7 @@ pub async fn run_spoof_check(cfg: Arc<Config>, opts: CheckOptions) -> Result<()>
         let file = file.clone();
         let file_err = file.clone();
         let timeout = opts.timeout;
+        let data_ports = data_ports.clone();
         tasks.push(tokio::spawn(async move {
             let _permit = permit;
             if let Err(e) = check_one_ip(cfg, sender, pending, file, ip, timeout, &data_ports).await {

@@ -299,7 +299,6 @@ impl Config {
             uplink_protocol: raw.uplink_protocol.unwrap_or(fallback_protocol),
             downlink_protocol: raw.downlink_protocol.unwrap_or(fallback_protocol),
             data_port: raw.data_port,
-            shuffle_data_port: raw.shuffle_data_port,
             enable_multiplex: raw.enable_multiplex,
             multiplex_flush_ms: raw.multiplex_flush_ms,
             multiplex_max_payload: raw.multiplex_max_payload,
