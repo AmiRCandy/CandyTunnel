@@ -17,6 +17,7 @@
 use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use std::os::unix::io::RawFd;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
@@ -25,7 +26,7 @@ use pnet_packet::icmp::{
     echo_request::MutableEchoRequestPacket, IcmpCode, IcmpPacket, IcmpTypes,
 };
 use pnet_packet::ip::IpNextHeaderProtocols;
-use pnet_packet::ipv4::{Ipv4Flags, MutableIpv4Packet};
+use pnet_packet::ipv4::MutableIpv4Packet;
 use pnet_packet::tcp::MutableTcpPacket;
 use pnet_packet::udp::MutableUdpPacket;
 use pnet_packet::Packet;
@@ -44,6 +45,10 @@ const ICMP_ECHO_HDR_LEN: usize = 8;
 
 /// IP TTL for spoofed packets.
 const SPOOF_TTL: u8 = 64;
+
+/// Fast wrapping counter for IPv4 identification field.
+/// Avoids calling `rand::random()` on every outgoing packet.
+static IP_ID_COUNTER: AtomicU16 = AtomicU16::new(1);
 
 // ── Outgoing packet descriptor ────────────────────────────────────────────────
 
@@ -318,6 +323,31 @@ impl RawUdpReceiver {
 
 // ── Socket creation helpers ───────────────────────────────────────────────────
 
+/// 4 MiB kernel socket send/receive buffer – large enough to absorb 1 Gbps+ bursts.
+const SOCK_BUF_SIZE: libc::c_int = 4 * 1024 * 1024;
+
+fn set_sock_buf(fd: RawFd) {
+    let size = SOCK_BUF_SIZE;
+    unsafe {
+        // SO_SNDBUF / SO_RCVBUF: try the requested size; kernel may cap to
+        // net.core.rmem_max / wmem_max but will not error out.
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            &size as *const _ as *const libc::c_void,
+            std::mem::size_of_val(&size) as libc::socklen_t,
+        );
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_RCVBUF,
+            &size as *const _ as *const libc::c_void,
+            std::mem::size_of_val(&size) as libc::socklen_t,
+        );
+    }
+}
+
 fn create_raw_send_socket() -> Result<RawFd> {
     let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_RAW) };
     if fd < 0 {
@@ -335,6 +365,7 @@ fn create_raw_send_socket() -> Result<RawFd> {
             std::mem::size_of_val(&one) as libc::socklen_t,
         );
     }
+    set_sock_buf(fd);
     Ok(fd)
 }
 
@@ -344,6 +375,7 @@ fn create_raw_recv_socket(proto: libc::c_int) -> Result<RawFd> {
         return Err(std::io::Error::last_os_error())
             .context("socket(AF_INET, SOCK_RAW, …) failed – CAP_NET_RAW required");
     }
+    set_sock_buf(fd);
     Ok(fd)
 }
 
@@ -826,8 +858,11 @@ fn fill_ipv4_header(
     pkt.set_dscp(0);
     pkt.set_ecn(0);
     pkt.set_total_length(ip_total as u16);
-    pkt.set_identification(rand::random());
-    pkt.set_flags(Ipv4Flags::DontFragment);
+    pkt.set_identification(IP_ID_COUNTER.fetch_add(1, Ordering::Relaxed));
+    // Leave DF clear: let the network fragment if needed.  CandyTunnel already
+    // limits payload to the configured MTU so fragmentation is rare in practice,
+    // but a hard DF causes silent black-holes when the path MTU is smaller.
+    pkt.set_flags(0u8);
     pkt.set_fragment_offset(0);
     pkt.set_ttl(SPOOF_TTL);
     pkt.set_next_level_protocol(protocol);

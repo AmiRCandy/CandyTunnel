@@ -276,7 +276,7 @@ fn default_tunnel_role() -> TunnelRole { TunnelRole::Client }
 fn default_tun_name() -> String { "candy0".to_string() }
 fn default_tun_netmask() -> Ipv4Addr { Ipv4Addr::new(255, 255, 255, 252) }
 fn default_tun_mtu() -> usize { default_mtu() }
-fn default_channel_capacity() -> usize { 4096 }
+fn default_channel_capacity() -> usize { 8192 }
 fn default_forward_port() -> u16 { 0 }
 fn default_shuffle_data_port() -> bool { false }
 fn default_shuffle_port_min() -> u16 { SHUFFLE_PORT_MIN }
@@ -286,15 +286,19 @@ fn default_quic_cert() -> String { "config/quic_cert.pem".to_string() }
 fn default_quic_key() -> String { "config/quic_key.pem".to_string() }
 fn default_quic_alpn() -> String { "h3".to_string() }
 fn default_quic_idle_timeout_ms() -> u64 { 30_000 }
-fn default_quic_max_data() -> u64 { 10_000_000 }
-fn default_quic_max_stream_data() -> u64 { 1_000_000 }
-fn default_quic_max_streams_bidi() -> u64 { 64 }
+// Raised from 10 MB → 128 MB so QUIC flow control does not throttle
+// high-throughput tunnels over fast links.
+fn default_quic_max_data() -> u64 { 128 * 1024 * 1024 }
+// Raised from 1 MB → 16 MB per-stream window.
+fn default_quic_max_stream_data() -> u64 { 16 * 1024 * 1024 }
+// More concurrent bidirectional streams for multi-tunnel setups.
+fn default_quic_max_streams_bidi() -> u64 { 256 }
 fn default_perf_mode() -> PerfMode { PerfMode::Balanced }
-fn default_auto_tune() -> bool { false }
-fn default_multiplex_flush_ms() -> u64 { 2 }
+fn default_auto_tune() -> bool { true }
+fn default_multiplex_flush_ms() -> u64 { 1 }
 fn default_multiplex_max_payload() -> usize { 1200 }
 fn default_fec_group_size() -> u8 { 4 }
-fn default_io_channel_capacity() -> usize { 4096 }
+fn default_io_channel_capacity() -> usize { 16384 }
 fn default_runtime_worker_threads() -> usize { 0 }
 fn default_random_icmp_id() -> bool { false }
 fn default_log_level() -> String { "info".to_string() }

@@ -66,15 +66,26 @@ quiche = "0.20"
 # Concurrent maps
 dashmap = "6"
 
+# Lock-free shared state for hot-path reads
+arc-swap = "1"
+
+# High-performance memory allocator – reduces allocation overhead significantly
+# under heavy multi-threaded packet I/O.
+mimalloc = { version = "0.1", default-features = false }
+
 # CLI argument parsing
 clap = { version = "4", features = ["derive"] }
 rpassword = "7"
 
 [profile.release]
 opt-level = 3        # Maximum optimization
-lto = "fat"          # Link Time Optimization
-codegen-units = 1    # Better optimization, slower compile
+lto = "fat"          # Link Time Optimization – enables cross-crate inlining
+codegen-units = 1    # Single codegen unit for best inter-procedural optimization
 panic = "abort"      # Removes panic unwinding code
 strip = true         # Strip symbols
 debug = false
 incremental = false
+
+# Emit AVX2/AVX-512/etc instructions for the machine being compiled on.
+# Build with: RUSTFLAGS="-C target-cpu=native" cargo build --release
+# (Binaries will not be portable to older CPUs.)

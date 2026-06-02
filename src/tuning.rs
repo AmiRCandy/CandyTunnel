@@ -89,10 +89,12 @@ fn tune_worker_threads(current: usize, mode: PerfMode, profile: &SystemProfile) 
     }
 
     let cores = profile.cpu_cores.max(1);
+    // Use all available cores for throughput/balanced; cap latency mode to
+    // avoid context-switch noise on a few cores.
     match mode {
         PerfMode::Throughput => cores.max(2),
-        PerfMode::Latency => cores.min(4).max(2),
-        PerfMode::Balanced => cores.min(8).max(2),
+        PerfMode::Latency    => cores.min(4).max(2),
+        PerfMode::Balanced   => cores.max(2),  // removed artificial cap of 8
     }
 }
 
@@ -106,37 +108,46 @@ fn tune_channels(mode: PerfMode, profile: &SystemProfile) -> (usize, usize, usiz
         PerfMode::Balanced => cores.max(2),
     };
 
-    let nic_boost = if nic >= 5000 { 2 } else if nic >= 2000 { 1 } else { 0 };
-    let tunnel_count = (base_tunnels + nic_boost).min(16).max(1);
+    // Boost tunnel count proportionally with NIC speed.
+    let nic_boost = if nic >= 10000 { 4 } else if nic >= 5000 { 3 } else if nic >= 2000 { 2 } else if nic >= 1000 { 1 } else { 0 };
+    // Raised cap from 16 → 64 to support high-core / high-speed deployments.
+    let tunnel_count = (base_tunnels + nic_boost).min(64).max(1);
 
     let base_capacity = match mode {
-        PerfMode::Throughput => 4096,
-        PerfMode::Latency => 1024,
-        PerfMode::Balanced => 2048,
+        PerfMode::Throughput => 8192,
+        PerfMode::Latency    => 2048,
+        PerfMode::Balanced   => 4096,
     };
 
-    let mem_mult = if profile.mem_gb >= 16.0 {
+    let mem_mult = if profile.mem_gb >= 32.0 {
+        8
+    } else if profile.mem_gb >= 16.0 {
         4
     } else if profile.mem_gb >= 8.0 {
         2
-    } else if profile.mem_gb >= 4.0 {
-        1
     } else {
         1
     };
 
-    let channel_capacity = (base_capacity * mem_mult).max(256);
-    let io_channel_capacity = channel_capacity.max(512);
+    let channel_capacity    = (base_capacity * mem_mult).max(512);
+    // I/O queue should be at least 2× the per-tunnel channel to avoid back-pressure
+    // when multiple tunnels are all active simultaneously.
+    let io_channel_capacity = (channel_capacity * 2).max(1024);
 
     (tunnel_count, channel_capacity, io_channel_capacity)
 }
 
 fn tune_mux(mode: PerfMode, mtu: usize) -> (bool, u64, usize) {
-    let max_payload = mtu.min(1350).max(256);
+    // Allow the mux payload to use the full MTU budget.
+    let max_payload = mtu.min(1400).max(256);
     match mode {
-        PerfMode::Throughput => (true, 4, max_payload.min(1350)),
-        PerfMode::Latency => (false, 1, max_payload.min(900)),
-        PerfMode::Balanced => (true, 2, max_payload.min(1200)),
+        // Throughput: aggressive batching; 1 ms flush keeps latency tolerable
+        // while still amortising per-packet syscall overhead.
+        PerfMode::Throughput => (true, 1, max_payload),
+        // Latency: disable mux so every packet is sent immediately.
+        PerfMode::Latency    => (false, 1, max_payload.min(900)),
+        // Balanced: light batching with a 1 ms flush window.
+        PerfMode::Balanced   => (true, 1, max_payload),
     }
 }
 

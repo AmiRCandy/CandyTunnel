@@ -1,3 +1,8 @@
+// Use mimalloc as the global allocator for significantly faster multi-threaded
+// allocation throughput compared to the system allocator.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 pub mod config;
 pub mod packet;
 pub mod raw_socket;

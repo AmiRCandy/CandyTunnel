@@ -11,6 +11,7 @@ use std::os::unix::io::{AsRawFd, RawFd};
 use std::ptr;
 
 use anyhow::{bail, Context, Result};
+use async_channel as mpsc;
 use bytes::Bytes;
 
 #[cfg(target_os = "linux")]
@@ -44,16 +45,31 @@ impl Drop for TunFd {
 }
 
 /// Handle for an async TUN device.
+///
+/// I/O is handled by dedicated background threads (one reader, one writer)
+/// that communicate via bounded async channels.  This eliminates the
+/// per-packet `spawn_blocking` overhead of the previous implementation and
+/// keeps the hot-path entirely in async channel sends/receives.
 #[cfg(target_os = "linux")]
 pub struct TunDevice {
     name: String,
-    fd:   TunFd,
     mtu:  usize,
+    /// Receives raw IP packets read from the TUN fd by the background thread.
+    rx:   mpsc::Receiver<Bytes>,
+    /// Sends raw IP packets to the background thread for writing to the TUN fd.
+    tx:   mpsc::Sender<Bytes>,
 }
+
+/// Channel capacity for TUN reader/writer threads.
+/// Large enough to absorb short bursts without blocking the I/O threads.
+const TUN_CHANNEL_CAP: usize = 2048;
 
 #[cfg(target_os = "linux")]
 impl TunDevice {
     /// Create and configure a TUN device.
+    ///
+    /// Spawns one background reader thread and one background writer thread so
+    /// that `read_packet` / `write_packet` are pure async channel operations.
     pub fn create(
         name: &str,
         addr: Ipv4Addr,
@@ -83,10 +99,72 @@ impl TunDevice {
             mtu
         );
 
+        // ── Background reader ──────────────────────────────────────────────
+        // Duplicates the fd so the reader thread owns its copy independently.
+        let read_fd  = unsafe { libc::dup(fd) };
+        let (pkt_tx, pkt_rx): (mpsc::Sender<Bytes>, mpsc::Receiver<Bytes>) =
+            mpsc::bounded(TUN_CHANNEL_CAP);
+        let read_mtu = mtu;
+        std::thread::Builder::new()
+            .name("tun-read".into())
+            .spawn(move || {
+                let mut buf = vec![0u8; read_mtu + 128];
+                loop {
+                    let n = unsafe {
+                        libc::read(
+                            read_fd,
+                            buf.as_mut_ptr() as *mut libc::c_void,
+                            buf.len(),
+                        )
+                    };
+                    if n < 0 {
+                        let e = io::Error::last_os_error();
+                        if e.kind() == io::ErrorKind::Interrupted { continue; }
+                        log::warn!("tun read error: {}", e);
+                        break;
+                    }
+                    let pkt = Bytes::copy_from_slice(&buf[..n as usize]);
+                    if pkt_tx.send_blocking(pkt).is_err() {
+                        break;
+                    }
+                }
+                unsafe { libc::close(read_fd) };
+            })
+            .context("spawn tun-read thread")?;
+
+        // ── Background writer ──────────────────────────────────────────────
+        let write_fd = unsafe { libc::dup(fd) };
+        let (write_tx, write_rx): (mpsc::Sender<Bytes>, mpsc::Receiver<Bytes>) =
+            mpsc::bounded(TUN_CHANNEL_CAP);
+        std::thread::Builder::new()
+            .name("tun-write".into())
+            .spawn(move || {
+                while let Ok(data) = write_rx.recv_blocking() {
+                    let mut offset = 0;
+                    while offset < data.len() {
+                        let ptr = unsafe { data.as_ptr().add(offset) } as *const libc::c_void;
+                        let n = unsafe { libc::write(write_fd, ptr, data.len() - offset) };
+                        if n < 0 {
+                            let e = io::Error::last_os_error();
+                            if e.kind() == io::ErrorKind::Interrupted { continue; }
+                            log::warn!("tun write error: {}", e);
+                            break;
+                        }
+                        offset += n as usize;
+                    }
+                }
+                unsafe { libc::close(write_fd) };
+            })
+            .context("spawn tun-write thread")?;
+
+        // Close original fd – the dup'd copies are owned by the threads.
+        unsafe { libc::close(fd) };
+
         Ok(Self {
             name: if_name,
-            fd: TunFd { fd },
             mtu,
+            rx: pkt_rx,
+            tx: write_tx,
         })
     }
 
@@ -94,53 +172,27 @@ impl TunDevice {
     pub fn mtu(&self) -> usize { self.mtu }
 
     /// Read a single IP packet from the TUN device.
+    ///
+    /// Uses a dedicated blocking thread (spawned once on [`TunDevice::create`]) to
+    /// avoid per-read `spawn_blocking` scheduling overhead.  The packet is delivered
+    /// through an async channel.
     pub async fn read_packet(&self) -> Result<Bytes> {
-        let mut buf = vec![0u8; self.mtu + 128];
-        let fd = self.fd.as_raw_fd();
-        let (n, buf) = tokio::task::spawn_blocking(move || {
-            let n = unsafe {
-                libc::read(
-                    fd,
-                    buf.as_mut_ptr() as *mut libc::c_void,
-                    buf.len(),
-                )
-            };
-            if n < 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                let mut buf = buf;
-                buf.truncate(n as usize);
-                Ok((n as usize, buf))
-            }
-        })
-        .await
-        .context("spawn_blocking read")??;
-        let _ = n;
-        log::trace!("tun read packet_len={}", buf.len());
-        Ok(Bytes::from(buf))
+        self.rx
+            .recv()
+            .await
+            .map_err(|_| anyhow::anyhow!("tun reader thread closed"))
     }
 
     /// Write a single IP packet to the TUN device.
+    ///
+    /// Writes are sent through an async channel to a dedicated background thread,
+    /// eliminating per-write `spawn_blocking` overhead on the hot path.
     pub async fn write_packet(&self, data: &[u8]) -> Result<()> {
         log::trace!("tun write packet_len={}", data.len());
-        let fd = self.fd.as_raw_fd();
-        let data = data.to_vec();
-        tokio::task::spawn_blocking(move || {
-            let mut offset = 0;
-            while offset < data.len() {
-                let ptr = unsafe { data.as_ptr().add(offset) } as *const libc::c_void;
-                let len = data.len() - offset;
-                let n = unsafe { libc::write(fd, ptr, len) };
-                if n < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                offset += n as usize;
-            }
-            Ok(())
-        })
-        .await
-        .context("spawn_blocking write")??;
-        Ok(())
+        self.tx
+            .send(Bytes::copy_from_slice(data))
+            .await
+            .map_err(|_| anyhow::anyhow!("tun writer thread closed"))
     }
 }
 

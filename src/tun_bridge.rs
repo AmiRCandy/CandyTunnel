@@ -4,19 +4,27 @@
 //! distributing packets across multiple tunnels.
 
 use std::net::Ipv4Addr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{bail, Result};
+use arc_swap::ArcSwap;
 use bytes::Bytes;
 use async_channel as mpsc;
-use async_lock::RwLock;
 use event_listener::Event;
 
 use crate::tun::TunDevice;
 
+/// Lock-free tunnel pool.
+///
+/// Reads (the overwhelming majority of operations) use [`ArcSwap`] which is
+/// a pure pointer load – no mutex, no RwLock.  Writes (add/remove, rare events)
+/// take a short `std::sync::Mutex` only to serialise the snapshot swap.
 #[derive(Clone)]
 pub struct TunnelPool {
-    inner: Arc<RwLock<Vec<TunnelHandle>>>,
+    /// Immutable snapshot, swapped atomically on add/remove.
+    handles: Arc<ArcSwap<Vec<TunnelHandle>>>,
+    /// Serialises mutations only.
+    write_lock: Arc<Mutex<()>>,
     ready: Arc<Event>,
 }
 
@@ -29,50 +37,59 @@ struct TunnelHandle {
 impl TunnelPool {
     pub fn new() -> Self {
         Self {
-            inner: Arc::new(RwLock::new(Vec::new())),
+            handles: Arc::new(ArcSwap::from_pointee(Vec::new())),
+            write_lock: Arc::new(Mutex::new(())),
             ready: Arc::new(Event::new()),
         }
     }
 
     pub async fn add_tunnel(&self, id: u32, tx: mpsc::Sender<Bytes>) {
-        let mut guard = self.inner.write().await;
-        guard.push(TunnelHandle { id, tx });
+        let _guard = self.write_lock.lock().unwrap();
+        let mut new_vec = self.handles.load().as_ref().clone();
+        new_vec.push(TunnelHandle { id, tx });
+        let len = new_vec.len();
+        self.handles.store(Arc::new(new_vec));
         self.ready.notify(usize::MAX);
-        log::debug!("tunnel pool add id={} total={}", id, guard.len());
+        log::debug!("tunnel pool add id={} total={}", id, len);
     }
 
     pub async fn remove_tunnel(&self, id: u32) {
-        let mut guard = self.inner.write().await;
-        guard.retain(|h| h.id != id);
-        log::debug!("tunnel pool remove id={} total={}", id, guard.len());
+        let _guard = self.write_lock.lock().unwrap();
+        let mut new_vec = self.handles.load().as_ref().clone();
+        new_vec.retain(|h| h.id != id);
+        let len = new_vec.len();
+        self.handles.store(Arc::new(new_vec));
+        log::debug!("tunnel pool remove id={} total={}", id, len);
     }
 
     pub async fn is_empty(&self) -> bool {
-        self.inner.read().await.is_empty()
+        self.handles.load().is_empty()
     }
 
     pub async fn wait_ready(&self) {
-        if !self.is_empty().await {
+        if !self.handles.load().is_empty() {
             return;
         }
         let listener = self.ready.listen();
-        if !self.is_empty().await {
+        if !self.handles.load().is_empty() {
             return;
         }
         listener.await;
     }
 
+    /// Route a packet to a tunnel selected by `hash` (flow-consistent hashing).
+    ///
+    /// The read path is a single atomic pointer load – no locking at all.
     pub async fn send_hashed(&self, mut pkt: Bytes, hash: u64) -> Result<()> {
         let mut attempts = 0usize;
         loop {
-            let sender = {
-                let guard = self.inner.read().await;
-                if guard.is_empty() {
-                    bail!("no active tunnels");
-                }
-                let idx = (hash as usize) % guard.len();
-                guard[idx].tx.clone()
-            };
+            let snapshot = self.handles.load();
+            if snapshot.is_empty() {
+                bail!("no active tunnels");
+            }
+            let idx = (hash as usize) % snapshot.len();
+            let sender = snapshot[idx].tx.clone();
+            drop(snapshot); // release the guard before the await
 
             match sender.send(pkt).await {
                 Ok(()) => {
@@ -81,7 +98,7 @@ impl TunnelPool {
                 }
                 Err(e) => {
                     pkt = e.0;
-                    self.prune_closed().await;
+                    self.prune_closed();
                     attempts += 1;
                     if attempts >= 3 {
                         bail!("no active tunnels");
@@ -91,9 +108,16 @@ impl TunnelPool {
         }
     }
 
-    async fn prune_closed(&self) {
-        let mut guard = self.inner.write().await;
-        guard.retain(|h| !h.tx.is_closed());
+    fn prune_closed(&self) {
+        let _guard = self.write_lock.lock().unwrap();
+        let new_vec: Vec<TunnelHandle> = self
+            .handles
+            .load()
+            .iter()
+            .filter(|h| !h.tx.is_closed())
+            .cloned()
+            .collect();
+        self.handles.store(Arc::new(new_vec));
     }
 }
 
