@@ -35,7 +35,7 @@ pub async fn run_spoof_check(cfg: Arc<Config>, opts: CheckOptions) -> Result<()>
 
     log::info!("check start ips={} timeout_ms={} workers={}", ips.len(), opts.timeout.as_millis(), opts.workers);
 
-    let sender = RawSender::spawn(cfg.io_channel_capacity)?;
+    let sender = RawSender::spawn(cfg.io_channel_capacity, cfg.xor_cipher())?;
 
     let data_ports = cfg.build_data_port_pool()?;
     if let Some(ports) = &data_ports {
@@ -59,6 +59,7 @@ pub async fn run_spoof_check(cfg: Arc<Config>, opts: CheckOptions) -> Result<()>
         allowed,
         cfg.mux_fec_config(),
         cfg.io_channel_capacity,
+        cfg.xor_cipher(),
     )?;
 
     let pending: Arc<DashMap<u32, oneshot::Sender<Instant>>> = Arc::new(DashMap::new());

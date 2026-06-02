@@ -364,7 +364,7 @@ impl Config {
             random_icmp_id: raw.random_icmp_id,
             allowed_peers: raw.allowed_peers,
             tunnel_count: raw.tunnel_count,
-            pre_shared_key: raw.pre_shared_key,
+            pre_shared_key: raw.pre_shared_key.clone(),
             log_level: raw.log_level,
             interface: raw.interface,
             tun_name: raw.tun_name,
@@ -385,7 +385,7 @@ impl Config {
             // When xor_key is not set, fall back to pre_shared_key so a user
             // only needs to configure one secret.
             xor_key: if raw.xor_key.is_empty() {
-                raw.pre_shared_key.clone()
+                raw.pre_shared_key
             } else {
                 raw.xor_key
             },
