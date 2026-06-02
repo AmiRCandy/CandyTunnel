@@ -27,11 +27,11 @@ peer_spoofed_ip = "8.8.4.4"
 # ─────────────────────────────────────────────────────────────────────────────
 
 # Transport protocol used for packets sent by this server.
-# Options: "udp", "icmp", "tcp", "quic"
+# Options: "udp", "icmp", "proto58", "tcp", "quic"
 uplink_protocol = "udp"
 
 # Transport protocol used for packets received by this server.
-# Options: "udp", "icmp", "tcp", "quic"
+# Options: "udp", "icmp", "proto58", "tcp", "quic"
 downlink_protocol = "udp"
 
 # UDP/TCP port for the data channel.  Must match client.

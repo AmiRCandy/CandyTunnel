@@ -20,6 +20,7 @@ use crate::mux_fec::MuxFecConfig;
 pub enum TunnelProtocol {
     Udp,
     Icmp,
+    Proto58,
     Tcp,
     Quic,
 }

@@ -184,6 +184,11 @@ fn build_out_packet(
                 payload,
             })
         }
+        TunnelProtocol::Proto58 => Ok(OutPacket::Proto58 {
+            src_ip: spoof_ip,
+            dst_ip: cfg.peer_real_ip,
+            payload,
+        }),
         TunnelProtocol::Tcp => Ok(OutPacket::Tcp {
             src_ip: spoof_ip,
             dst_ip: cfg.peer_real_ip,

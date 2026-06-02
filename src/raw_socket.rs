@@ -74,6 +74,12 @@ pub enum OutPacket {
         seq:     u16,
         payload: Bytes,
     },
+    /// Send a raw IPv4 packet with protocol number 58 and no L4 header.
+    Proto58 {
+        src_ip:  Ipv4Addr,
+        dst_ip:  Ipv4Addr,
+        payload: Bytes,
+    },
     /// Send a TCP packet carrying `payload` on the data channel.
     Tcp {
         src_ip:   Ipv4Addr,
@@ -243,6 +249,18 @@ impl RawReceiver {
                     })
                     .context("spawn icmp recv thread")?;
             }
+            TunnelProtocol::Proto58 => {
+                let proto_fd = create_raw_recv_socket(libc::IPPROTO_ICMPV6 as libc::c_int)?;
+                let tx2      = tx;
+                let allowed2 = allowed;
+                let mux_fec2 = mux_fec.clone();
+                std::thread::Builder::new()
+                    .name("raw-recv-proto58".into())
+                    .spawn(move || {
+                        proto58_recv_loop(proto_fd, &allowed2, tx2, mux_fec2);
+                    })
+                    .context("spawn proto58 recv thread")?;
+            }
             TunnelProtocol::Tcp => {
                 let tcp_fd = create_raw_recv_socket(libc::IPPROTO_TCP as libc::c_int)?;
                 let tx2      = tx;
@@ -335,6 +353,10 @@ fn send_out_packet(fd: RawFd, out: OutPacket) -> Result<()> {
         }
         OutPacket::IcmpReply { src_ip, dst_ip, id, seq, payload } => {
             let raw = build_icmp_echo(src_ip, dst_ip, id, seq, &payload, true);
+            raw_sendto(fd, &raw, dst_ip)
+        }
+        OutPacket::Proto58 { src_ip, dst_ip, payload } => {
+            let raw = build_proto58_packet(src_ip, dst_ip, &payload);
             raw_sendto(fd, &raw, dst_ip)
         }
         OutPacket::Tcp { src_ip, dst_ip, src_port, dst_port, seq, ack, flags, payload } => {
@@ -537,6 +559,54 @@ fn icmp_recv_loop(
     }
 }
 
+fn proto58_recv_loop(
+    fd:      RawFd,
+    allowed: &[Ipv4Addr],
+    tx:      mpsc::Sender<InPacket>,
+    mux_fec: MuxFecConfig,
+) {
+    let mut buf = vec![0u8; 65535];
+    let mut fec_state = if mux_fec.enable_fec { Some(FecDecoder::new()) } else { None };
+    loop {
+        let (n, src_ip) = match raw_recvfrom(fd, &mut buf) {
+            Ok(v)  => v,
+            Err(e) => { log::warn!("proto58 recvfrom: {}", e); continue; }
+        };
+        let data = &buf[..n];
+
+        if !is_allowed(src_ip, allowed) {
+            continue;
+        }
+
+        let ihl = ((data[0] & 0x0f) as usize) * 4;
+        if data.len() < ihl {
+            continue;
+        }
+        let payload = bytes::Bytes::copy_from_slice(&data[ihl..]);
+
+        if mux_fec.is_enabled() {
+            match decode_payload(payload) {
+                Ok(frame) => match decode_packets_from_frame(frame, fec_state.as_mut()) {
+                    Ok(pkts) => {
+                        for pkt in pkts {
+                            let _ = tx.send_blocking(InPacket { src_ip, pkt });
+                        }
+                    }
+                    Err(e) => log::trace!("proto58 mux decode: {}", e),
+                },
+                Err(e) => log::trace!("proto58 mux frame: {}", e),
+            }
+        } else {
+            match CandyPacket::decode(payload) {
+                Ok(pkt) => {
+                    let _ = tx.send_blocking(InPacket { src_ip, pkt });
+                }
+                Err(e) => log::trace!("proto58 decode: {}", e),
+            }
+        }
+    }
+}
+
 fn tcp_recv_loop(
     fd:        RawFd,
     port_filter: PortFilter,
@@ -674,6 +744,20 @@ pub fn build_icmp_echo(
     }
 
     fill_ipv4_header(&mut buf, src_ip, dst_ip, IpNextHeaderProtocols::Icmp, ip_total);
+    buf
+}
+
+/// Build a spoofed IPv4 packet with protocol number 58 and no L4 header.
+pub fn build_proto58_packet(
+    src_ip:  Ipv4Addr,
+    dst_ip:  Ipv4Addr,
+    payload: &[u8],
+) -> Vec<u8> {
+    let ip_total = IP_HDR_LEN + payload.len();
+    let mut buf = vec![0u8; ip_total];
+
+    buf[IP_HDR_LEN..].copy_from_slice(payload);
+    fill_ipv4_header(&mut buf, src_ip, dst_ip, IpNextHeaderProtocols::Icmpv6, ip_total);
     buf
 }
 

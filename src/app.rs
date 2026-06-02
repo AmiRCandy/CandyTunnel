@@ -141,7 +141,7 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
             is_server:   false,
         };
         let mux_fec = if cfg.mux_fec_config().is_enabled()
-            && matches!(cfg.uplink_protocol, TunnelProtocol::Udp | TunnelProtocol::Icmp) {
+            && matches!(cfg.uplink_protocol, TunnelProtocol::Udp | TunnelProtocol::Icmp | TunnelProtocol::Proto58) {
             Some(crate::mux_fec::MuxFecSender::spawn(
                 cfg.mux_fec_config(),
                 sender.clone(),
@@ -257,7 +257,7 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
             is_server:   true,
         };
         let mux_fec = if cfg.mux_fec_config().is_enabled()
-            && matches!(cfg.uplink_protocol, TunnelProtocol::Udp | TunnelProtocol::Icmp) {
+            && matches!(cfg.uplink_protocol, TunnelProtocol::Udp | TunnelProtocol::Icmp | TunnelProtocol::Proto58) {
             Some(crate::mux_fec::MuxFecSender::spawn(
                 cfg.mux_fec_config(),
                 sender.clone(),

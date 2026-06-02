@@ -112,8 +112,8 @@ Output format (`latency.txt`):
 | `spoofed_ip` | both | The fake source IP for outgoing packets |
 | `peer_spoofed_ip` | both | The fake source IP the peer uses |
 | `spoofed_ip_pool` | both | Optional pool of source IPs to rotate |
-| `uplink_protocol` | both | Transport used for packets sent by this node (`udp`, `icmp`, `tcp`, or `quic`) |
-| `downlink_protocol` | both | Transport used for packets received by this node (`udp`, `icmp`, `tcp`, or `quic`) |
+| `uplink_protocol` | both | Transport used for packets sent by this node (`udp`, `icmp`, `proto58`, `tcp`, or `quic`) |
+| `downlink_protocol` | both | Transport used for packets received by this node (`udp`, `icmp`, `proto58`, `tcp`, or `quic`) |
 | `protocol` | both | Legacy single transport setting; if present, applies to both directions |
 | `data_port` | both | UDP/TCP port for the data channel (must match when using UDP/TCP) |
 | `shuffle_data_port` | both | Randomize data port per packet (UDP/TCP only) |
