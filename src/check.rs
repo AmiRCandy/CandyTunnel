@@ -33,9 +33,14 @@ pub async fn run_spoof_check(cfg: Arc<Config>, opts: CheckOptions) -> Result<()>
         bail!("no IPs found in {}", opts.ips_path);
     }
 
+    log::info!("check start ips={} timeout_ms={} workers={}", ips.len(), opts.timeout.as_millis(), opts.workers);
+
     let sender = RawSender::spawn(cfg.io_channel_capacity)?;
 
     let data_ports = cfg.build_data_port_pool()?;
+    if let Some(ports) = &data_ports {
+        log::debug!("check shuffle pool size={}", ports.len());
+    }
     let port_filter = PortFilter::new(
         cfg.data_port,
         data_ports.clone(),
@@ -88,6 +93,7 @@ pub async fn run_spoof_check(cfg: Arc<Config>, opts: CheckOptions) -> Result<()>
         let data_ports = data_ports.clone();
         tasks.push(tokio::spawn(async move {
             let _permit = permit;
+            log::trace!("check ip start={}", ip);
             if let Err(e) = check_one_ip(cfg, sender, pending, file, ip, timeout, &data_ports).await {
                 log::warn!("check {} failed: {}", ip, e);
                 let mut f = file_err.lock().await;

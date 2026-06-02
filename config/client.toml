@@ -79,6 +79,9 @@ quic_max_streams_bidi = 64
 # Must match the server config exactly.
 pre_shared_key = "change-this-to-a-random-secret-key-at-least-32-chars"
 
+# Logging level: trace, debug, info, warn, error.
+log_level = "info"
+
 # Additional allowed peer IPs (beyond peer_real_ip and peer_spoofed_ip).
 allowed_peers = []
 

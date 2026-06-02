@@ -137,6 +137,7 @@ Output format (`latency.txt`):
 | `perf_mode` | both | Performance mode: `throughput`, `latency`, or `balanced` |
 | `auto_tune` | both | Enable auto tuning based on CPU/RAM/NIC (default `false`) |
 | `pre_shared_key` | both | Secret for packet authentication (must match) |
+| `log_level` | both | Logging level (`trace`, `debug`, `info`, `warn`, `error`) |
 | `allowed_peers` | both | Extra IPs to whitelist |
 | `interface` | both | Network interface (e.g. `eth0`) |
 | `tun_name` | both | TUN interface name (default `candy0`) |

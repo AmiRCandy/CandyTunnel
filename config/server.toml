@@ -74,6 +74,9 @@ quic_max_streams_bidi = 64
 # Pre-shared key – must match client exactly.
 pre_shared_key = "change-this-to-a-random-secret-key-at-least-32-chars"
 
+# Logging level: trace, debug, info, warn, error.
+log_level = "info"
+
 # Additional trusted client IPs.
 allowed_peers = []
 

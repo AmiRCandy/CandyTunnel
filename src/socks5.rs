@@ -42,6 +42,7 @@ pub async fn run_socks5(cfg: Arc<Config>, manager: TunnelManager) -> Result<()> 
 
     loop {
         let (stream, peer) = listener.accept().await?;
+        log::debug!("SOCKS5 accept peer={}", peer);
         let mgr  = manager.clone();
         let cfg2 = cfg.clone();
         tokio::spawn(async move {
@@ -66,6 +67,7 @@ async fn handle_client(
         bail!("not SOCKS5 (version byte = {})", header[0]);
     }
     let nmethods = header[1] as usize;
+    log::trace!("SOCKS5 methods count={}", nmethods);
     let mut methods = vec![0u8; nmethods];
     stream.read_exact(&mut methods).await.context("SOCKS5 methods")?;
 

@@ -105,7 +105,21 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
         bail!("shuffle_data_port is not supported with quic transport");
     }
 
+    log::debug!(
+        "client transport config uplink={:?} downlink={:?} quic={} mux_fec={} proto58={} shuffle={} range={:?}",
+        cfg.uplink_protocol,
+        cfg.downlink_protocol,
+        use_quic,
+        cfg.mux_fec_config().is_enabled(),
+        matches!(cfg.uplink_protocol, TunnelProtocol::Proto58) || matches!(cfg.downlink_protocol, TunnelProtocol::Proto58),
+        cfg.shuffle_data_port,
+        cfg.shuffle_port_range()
+    );
+
     let data_ports = cfg.build_data_port_pool()?;
+    if let Some(ports) = &data_ports {
+        log::debug!("client shuffle pool size={}", ports.len());
+    }
     let port_filter = PortFilter::new(
         cfg.data_port,
         data_ports.clone(),
@@ -117,6 +131,7 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
     let mut allowed = cfg.allowed_peers.clone();
     allowed.push(cfg.peer_real_ip);
     allowed.push(cfg.peer_spoofed_ip);
+    log::debug!("client allowed_peers count={}", allowed.len());
 
     let (packet_sender, mut receiver) = if use_quic {
         let (qs, qr) = spawn_quic_client(sender, cfg.clone(), allowed)?;
@@ -164,6 +179,7 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
     tokio::spawn(async move {
         loop {
             let Some(incoming) = receiver.recv().await else { break; };
+            log::trace!("client recv packet kind={:?} src={}", incoming.pkt.kind, incoming.src_ip);
             if let Err(e) = mgr2
                 .handle_incoming(incoming.src_ip, incoming.pkt)
                 .await
@@ -219,7 +235,22 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
         bail!("shuffle_data_port is not supported with quic transport");
     }
 
+    log::debug!(
+        "server transport config uplink={:?} downlink={:?} quic={} mux_fec={} proto58={} shuffle={} range={:?} allow_any={}",
+        cfg.uplink_protocol,
+        cfg.downlink_protocol,
+        use_quic,
+        cfg.mux_fec_config().is_enabled(),
+        matches!(cfg.uplink_protocol, TunnelProtocol::Proto58) || matches!(cfg.downlink_protocol, TunnelProtocol::Proto58),
+        cfg.shuffle_data_port,
+        cfg.shuffle_port_range(),
+        allow_any
+    );
+
     let data_ports = cfg.build_data_port_pool()?;
+    if let Some(ports) = &data_ports {
+        log::debug!("server shuffle pool size={}", ports.len());
+    }
     let port_filter = PortFilter::new(
         cfg.data_port,
         data_ports.clone(),
@@ -233,6 +264,7 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
         allowed.push(cfg.peer_real_ip);
         allowed.push(cfg.peer_spoofed_ip);
     }
+    log::debug!("server allowed_peers count={}", allowed.len());
 
     let (packet_sender, mut receiver) = if use_quic {
         let (qs, qr) = spawn_quic_server(sender, cfg.clone(), allowed)?;
@@ -328,6 +360,8 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
             None    => break,
         };
 
+        log::trace!("server recv packet kind={:?} src={}", incoming.pkt.kind, incoming.src_ip);
+
         if !allow_any && !cfg.is_peer_allowed(&incoming.src_ip) {
             log::trace!("dropping packet from disallowed IP {}", incoming.src_ip);
             continue;
@@ -381,6 +415,7 @@ async fn run_tun_client(cfg: Arc<Config>, manager: TunnelManager) -> Result<()> 
     )?);
 
     let forward_ports = cfg.effective_forward_ports();
+    log::debug!("client forward_ports count={}", forward_ports.len());
 
     let _port_forward = PortForwardGuard::apply(&cfg)?;
 

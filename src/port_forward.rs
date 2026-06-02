@@ -35,12 +35,15 @@ impl PortForwardGuard {
             return Ok(None);
         }
 
+        log::debug!("port_forward setup ports={} tun={} tun_ip={} peer_ip={}", ports.len(), cfg.tun_name, cfg.tun_ip, cfg.tun_peer_ip);
+
         enable_ip_forward()?;
         if let Err(e) = set_rp_filter(&cfg.tun_name, 0) {
             log::warn!("rp_filter update failed for {}: {}", cfg.tun_name, e);
         }
 
         let chain = format!("CandyTunnel_{}", std::process::id());
+        log::debug!("port_forward chain={}", chain);
         ensure_chain(&chain)?;
         install_rules(&chain, cfg, &ports)?;
 
@@ -190,6 +193,7 @@ fn cleanup_rules(
     tun_ip: Ipv4Addr,
     tun_peer_ip: Ipv4Addr,
 ) -> Result<()> {
+    log::debug!("port_forward cleanup chain={} ports={}", chain, ports.len());
     let dnat = tun_peer_ip.to_string();
     let snat = tun_ip.to_string();
 

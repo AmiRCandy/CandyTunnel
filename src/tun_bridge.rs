@@ -38,11 +38,13 @@ impl TunnelPool {
         let mut guard = self.inner.write().await;
         guard.push(TunnelHandle { id, tx });
         self.ready.notify(usize::MAX);
+        log::debug!("tunnel pool add id={} total={}", id, guard.len());
     }
 
     pub async fn remove_tunnel(&self, id: u32) {
         let mut guard = self.inner.write().await;
         guard.retain(|h| h.id != id);
+        log::debug!("tunnel pool remove id={} total={}", id, guard.len());
     }
 
     pub async fn is_empty(&self) -> bool {
@@ -73,7 +75,10 @@ impl TunnelPool {
             };
 
             match sender.send(pkt).await {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    log::trace!("tunnel pool send hash={}", hash);
+                    return Ok(());
+                }
                 Err(e) => {
                     pkt = e.0;
                     self.prune_closed().await;
@@ -171,6 +176,7 @@ pub fn flow_hash(meta: &PacketMeta) -> u64 {
 pub fn spawn_tun_writer(tun: Arc<TunDevice>, rx: mpsc::Receiver<Bytes>) {
     tokio::spawn(async move {
         while let Ok(pkt) = rx.recv().await {
+            log::trace!("tun writer packet_len={}", pkt.len());
             if let Err(e) = tun.write_packet(&pkt).await {
                 log::warn!("tun write: {}", e);
             }
@@ -222,6 +228,7 @@ pub async fn run_tun_reader(
         };
 
         if !should_forward(&meta, forward_ports) {
+            log::trace!("tun drop forward_filter dst_port={:?}", meta.dst_port);
             continue;
         }
 

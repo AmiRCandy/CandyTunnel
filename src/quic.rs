@@ -47,6 +47,7 @@ pub fn spawn_quic_client(
     cfg: Arc<Config>,
     allowed: Vec<Ipv4Addr>,
 ) -> Result<(QuicSender, QuicReceiver)> {
+    log::info!("quic client init peer_real={} peer_spoof={} port={}", cfg.peer_real_ip, cfg.peer_spoofed_ip, cfg.data_port);
     let local_spoof = cfg.pick_spoofed_ip();
     let max_udp = cfg.mtu.max(1200).min(1350);
     let mut config = build_quic_config(&cfg, false, max_udp)?;
@@ -95,6 +96,7 @@ pub fn spawn_quic_server(
     cfg: Arc<Config>,
     allowed: Vec<Ipv4Addr>,
 ) -> Result<(QuicSender, QuicReceiver)> {
+    log::info!("quic server init peer_real={} peer_spoof={} port={}", cfg.peer_real_ip, cfg.peer_spoofed_ip, cfg.data_port);
     let local_spoof = cfg.pick_spoofed_ip();
     let max_udp = cfg.mtu.max(1200).min(1350);
     let config = build_quic_config(&cfg, true, max_udp)?;
@@ -171,6 +173,7 @@ impl QuicReceiver {
 }
 
 fn spawn_quic_tasks(inner: Arc<Inner>, allowed: Vec<Ipv4Addr>, is_client: bool) {
+    log::debug!("quic tasks spawn client={} allowed_peers={}", is_client, allowed.len());
     let port_filter = PortFilter::new(inner.data_port, None, None);
     let mut receiver = match RawUdpReceiver::spawn(port_filter, allowed, inner.io_capacity) {
         Ok(r) => r,
@@ -195,6 +198,8 @@ fn spawn_quic_tasks(inner: Arc<Inner>, allowed: Vec<Ipv4Addr>, is_client: bool) 
             let Some(datagram) = receiver.recv().await else {
                 break;
             };
+
+            log::trace!("quic udp datagram src={} sport={} dport={} len={}", datagram.src_ip, datagram.src_port, datagram.dst_port, datagram.payload.len());
 
             if let Err(e) = handle_udp_datagram(&recv_inner, datagram).await {
                 log::trace!("quic recv: {}", e);
@@ -244,6 +249,7 @@ async fn handle_udp_datagram(inner: &Arc<Inner>, datagram: UdpDatagram) -> Resul
         let conn = quiche::accept(&scid, Some(&hdr.dcid), local, peer, &mut *cfg)
             .context("quic accept")?;
         *guard = Some(conn);
+        log::info!("quic connection accepted scid_len={} peer={}", scid.len(), datagram.src_ip);
     }
 
     let Some(conn) = guard.as_mut() else {

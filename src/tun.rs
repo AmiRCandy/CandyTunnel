@@ -74,6 +74,15 @@ impl TunDevice {
         configure_interface(&if_name, addr, peer, netmask, mtu)
             .context("configure tun interface")?;
 
+        log::info!(
+            "tun created name={} addr={} peer={} netmask={} mtu={}",
+            if_name,
+            addr,
+            peer,
+            netmask,
+            mtu
+        );
+
         Ok(Self {
             name: if_name,
             fd: TunFd { fd },
@@ -107,11 +116,13 @@ impl TunDevice {
         .await
         .context("spawn_blocking read")??;
         let _ = n;
+        log::trace!("tun read packet_len={}", buf.len());
         Ok(Bytes::from(buf))
     }
 
     /// Write a single IP packet to the TUN device.
     pub async fn write_packet(&self, data: &[u8]) -> Result<()> {
+        log::trace!("tun write packet_len={}", data.len());
         let fd = self.fd.as_raw_fd();
         let data = data.to_vec();
         tokio::task::spawn_blocking(move || {

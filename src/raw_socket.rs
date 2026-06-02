@@ -159,6 +159,7 @@ pub struct RawSender {
 impl RawSender {
     /// Spawn the background sender thread and return a `RawSender` handle.
     pub fn spawn(capacity: usize) -> Result<Self> {
+        log::debug!("raw sender spawn capacity={}", capacity.max(1));
         let fd = create_raw_send_socket()?;
         let cap = capacity.max(1);
         let (tx, rx): (mpsc::Sender<OutPacket>, mpsc::Receiver<OutPacket>) = mpsc::bounded(cap);
@@ -213,6 +214,13 @@ impl RawReceiver {
         mux_fec:     MuxFecConfig,
         capacity:    usize,
     ) -> Result<Self> {
+        log::debug!(
+            "raw receiver spawn proto={:?} allow_any_icmp_id={} allowed_peers={} mux_fec={}",
+            protocol,
+            allow_any_icmp_id,
+            allowed.len(),
+            mux_fec.is_enabled()
+        );
         let cap = capacity.max(1);
         let (tx, rx): (mpsc::Sender<InPacket>, mpsc::Receiver<InPacket>) = mpsc::bounded(cap);
 
@@ -408,6 +416,7 @@ fn udp_recv_loop(
 
         // Validate source IP against whitelist
         if !is_allowed(src_ip, allowed) {
+            log::trace!("udp drop src_not_allowed={}", src_ip);
             continue;
         }
 
@@ -421,6 +430,7 @@ fn udp_recv_loop(
         // Check destination port
         let dst_port = u16::from_be_bytes([udp_data[2], udp_data[3]]);
         if !port_filter.matches(dst_port) {
+            log::trace!("udp drop dst_port={}", dst_port);
             continue;
         }
 
@@ -467,6 +477,7 @@ fn udp_payload_loop(
         let data = &buf[..n];
 
         if !is_allowed(src_ip, allowed) {
+            log::trace!("udp-raw drop src_not_allowed={}", src_ip);
             continue;
         }
 
@@ -479,6 +490,7 @@ fn udp_payload_loop(
         let src_port = u16::from_be_bytes([udp_data[0], udp_data[1]]);
         let dst_port = u16::from_be_bytes([udp_data[2], udp_data[3]]);
         if !port_filter.matches(dst_port) {
+            log::trace!("udp-raw drop dst_port={}", dst_port);
             continue;
         }
 
@@ -513,6 +525,7 @@ fn icmp_recv_loop(
         let data = &buf[..n];
 
         if !is_allowed(src_ip, allowed) {
+            log::trace!("icmp drop src_not_allowed={}", src_ip);
             continue;
         }
 
@@ -532,6 +545,7 @@ fn icmp_recv_loop(
         // Match our ICMP identifier unless randomization is enabled.
         let id = u16::from_be_bytes([icmp_data[4], icmp_data[5]]);
         if !allow_any_icmp_id && id != icmp_id {
+            log::trace!("icmp drop id_mismatch id={}", id);
             continue;
         }
 
@@ -575,6 +589,7 @@ fn proto58_recv_loop(
         let data = &buf[..n];
 
         if !is_allowed(src_ip, allowed) {
+            log::trace!("proto58 drop src_not_allowed={}", src_ip);
             continue;
         }
 
@@ -622,6 +637,7 @@ fn tcp_recv_loop(
         let data = &buf[..n];
 
         if !is_allowed(src_ip, allowed) {
+            log::trace!("tcp drop src_not_allowed={}", src_ip);
             continue;
         }
 
@@ -637,6 +653,7 @@ fn tcp_recv_loop(
 
         let dst_port = tcp.get_destination();
         if !port_filter.matches(dst_port) {
+            log::trace!("tcp drop dst_port={}", dst_port);
             continue;
         }
 

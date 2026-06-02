@@ -142,6 +142,9 @@ pub struct Config {
     /// must share the same key.
     pub pre_shared_key: String,
 
+    /// Log level (e.g. trace, debug, info, warn, error).
+    pub log_level: String,
+
     /// Network interface name to bind raw sockets to (e.g. "eth0", "ens3").
     pub interface: String,
 
@@ -239,6 +242,8 @@ struct ConfigFile {
     #[serde(default = "default_tunnel_count")]
     tunnel_count: usize,
     pre_shared_key: String,
+    #[serde(default = "default_log_level")]
+    log_level: String,
     interface: String,
     #[serde(default = "default_tun_name")]
     tun_name: String,
@@ -292,6 +297,7 @@ fn default_fec_group_size() -> u8 { 4 }
 fn default_io_channel_capacity() -> usize { 4096 }
 fn default_runtime_worker_threads() -> usize { 0 }
 fn default_random_icmp_id() -> bool { false }
+fn default_log_level() -> String { "info".to_string() }
 
 const SHUFFLE_PORT_MIN: u16 = 49152;
 const SHUFFLE_PORT_MAX: u16 = 65535;
@@ -338,6 +344,7 @@ impl Config {
             allowed_peers: raw.allowed_peers,
             tunnel_count: raw.tunnel_count,
             pre_shared_key: raw.pre_shared_key,
+            log_level: raw.log_level,
             interface: raw.interface,
             tun_name: raw.tun_name,
             tun_ip: raw.tun_ip,

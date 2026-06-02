@@ -9,7 +9,15 @@ pub fn init_logging(level: &str) {
     builder.format(|buf, record| {
         use std::io::Write;
         let ts = buf.timestamp_millis();
-        writeln!(buf, "{} {:<5} {} - {}", ts, record.level(), record.target(), record.args())
+        let msg = record.args().to_string().replace('"', "\\\"");
+        writeln!(
+            buf,
+            "ts={} level={} target={} msg=\"{}\"",
+            ts,
+            record.level(),
+            record.target(),
+            msg
+        )
     });
 
     builder.init();

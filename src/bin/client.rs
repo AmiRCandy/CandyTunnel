@@ -53,14 +53,12 @@ struct Args {
 fn main() -> Result<()> {
     let args = Args::parse();
 
-    // Initialise logging.
+    let mut cfg = Config::from_file(&args.config)?;
     let level = args
         .log_level
         .as_deref()
-        .unwrap_or("info");
+        .unwrap_or(cfg.log_level.as_str());
     init_logging(level);
-
-    let mut cfg = Config::from_file(&args.config)?;
     let summary = apply_auto_tune(&mut cfg);
     if let Some(s) = &summary {
         log::info!(target: "tuning", "auto_tune={} mode={:?} cpu_cores={} mem_gb={:.1} nic_mbps={:?}", cfg.auto_tune, s.perf_mode, s.profile.cpu_cores, s.profile.mem_gb, s.profile.nic_mbps);

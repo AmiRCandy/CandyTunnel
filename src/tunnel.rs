@@ -199,6 +199,7 @@ impl TunnelManager {
         self.tx_control(syn).await?;
 
         log::info!("tunnel {} opened (SYN sent)", id);
+        log::debug!("tunnel {} state={:?}", id, TunnelState::SynSent);
         // Store the established notifier so is_established can await it.
         self.0.established_notifiers.insert(id, established_notify);
         Ok((id, app_rx, net_tx))
@@ -240,6 +241,7 @@ impl TunnelManager {
         self.tx_control(syn_ack).await?;
 
         log::info!("tunnel {} accepted from {}", id, src_ip);
+        log::debug!("tunnel {} state={:?}", id, TunnelState::Established);
         Ok((id, app_rx, net_tx))
     }
 
@@ -252,6 +254,7 @@ impl TunnelManager {
         self.0.established_notifiers.remove(&id);
 
         let fin = CandyPacket::new_fin(id);
+        log::debug!("tunnel {} closing (FIN send)", id);
         let _ = self.tx_control(fin).await;
     }
 
@@ -289,6 +292,7 @@ impl TunnelManager {
             PacketKind::SynAck => {
                 if t.apply_syn_ack(&pkt) {
                     log::info!("tunnel {} established", pkt.tunnel_id);
+                    log::debug!("tunnel {} state={:?}", pkt.tunnel_id, TunnelState::Established);
                     let notify = t.established_notify.clone();
                     drop(t);
                     // Wake any task waiting for establishment.
@@ -301,6 +305,7 @@ impl TunnelManager {
                 let app_tx = t.app_tx.clone();
                 drop(t);
 
+                log::trace!("tunnel {} data len={}", tid, pkt.payload.len());
                 if app_tx.send(pkt.payload).await.is_err() {
                     self.close_tunnel(tid).await;
                     return Ok(None);
@@ -321,6 +326,7 @@ impl TunnelManager {
                     payload:   pkt.payload,
                 };
                 drop(t);
+                log::trace!("tunnel {} heartbeat ack", tid);
                 self.tx_control(hb_ack).await?;
             }
 
@@ -468,6 +474,12 @@ impl TunnelManager {
     async fn tx_control(&self, pkt: CandyPacket) -> Result<()> { self.tx_packet(pkt).await }
 
     async fn tx_packet(&self, pkt: CandyPacket) -> Result<()> {
+        log::trace!(
+            "tx packet kind={:?} tunnel={} proto={:?}",
+            pkt.kind,
+            pkt.tunnel_id,
+            self.0.cfg.uplink_protocol
+        );
         match &self.0.sender {
             PacketSender::Raw { sender, addr, mux_fec } => {
                 if let Some(mux_sender) = mux_fec {

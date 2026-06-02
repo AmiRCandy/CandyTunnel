@@ -329,6 +329,9 @@ pub(crate) fn decode_packets_from_frame(frame: WireFrame, fec: Option<&mut FecDe
 
             if let Some(fec_state) = fec {
                 let recovered = fec_state.on_data(&df);
+                if !recovered.is_empty() {
+                    log::debug!("fec recovered frames count={}", recovered.len());
+                }
                 for raw in recovered {
                     let recovered_frame = decode_payload(raw)?;
                     if let WireFrame::Data(df2) = recovered_frame {
@@ -343,6 +346,9 @@ pub(crate) fn decode_packets_from_frame(frame: WireFrame, fec: Option<&mut FecDe
         WireFrame::Parity(pf) => {
             if let Some(fec_state) = fec {
                 let recovered = fec_state.on_parity(&pf);
+                if !recovered.is_empty() {
+                    log::debug!("fec recovered frames count={}", recovered.len());
+                }
                 for raw in recovered {
                     let recovered_frame = decode_payload(raw)?;
                     if let WireFrame::Data(df2) = recovered_frame {
@@ -374,6 +380,14 @@ impl MuxFecSender {
         capacity: usize,
     ) -> Result<Self> {
         cfg.validate()?;
+        log::debug!(
+            "mux_fec spawn enable_mux={} enable_fec={} group={} max_payload={} proto={:?}",
+            cfg.enable_multiplex,
+            cfg.enable_fec,
+            cfg.fec_group_size,
+            cfg.multiplex_max_payload,
+            protocol
+        );
         let cap = capacity.max(1);
         let (tx, rx) = mpsc::bounded(cap);
         let mut encoder = Encoder::new(cfg, sender, addr, protocol);
@@ -487,6 +501,13 @@ impl Encoder {
     async fn send_frame(&mut self, packets: Vec<Bytes>) -> Result<()> {
         let group_size = if self.cfg.enable_fec { self.cfg.fec_group_size } else { 1 };
         let index = self.group_frames.len() as u8;
+        log::trace!(
+            "mux_fec send_frame group_id={} index={} packets={} fec={}",
+            self.group_id,
+            index,
+            packets.len(),
+            self.cfg.enable_fec
+        );
         let frame = encode_data_frame(&packets, self.group_id, group_size, index)?;
         self.send_wire(frame.clone()).await?;
 
