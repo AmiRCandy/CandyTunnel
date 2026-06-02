@@ -106,7 +106,11 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
     }
 
     let data_ports = cfg.build_data_port_pool()?;
-    let port_filter = PortFilter::new(cfg.data_port, data_ports.clone());
+    let port_filter = PortFilter::new(
+        cfg.data_port,
+        data_ports.clone(),
+        cfg.shuffle_port_range(),
+    );
 
     let sender = RawSender::spawn(cfg.io_channel_capacity)?;
 
@@ -214,7 +218,11 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
     }
 
     let data_ports = cfg.build_data_port_pool()?;
-    let port_filter = PortFilter::new(cfg.data_port, data_ports.clone());
+    let port_filter = PortFilter::new(
+        cfg.data_port,
+        data_ports.clone(),
+        cfg.shuffle_port_range(),
+    );
 
     let sender = RawSender::spawn(cfg.io_channel_capacity)?;
 

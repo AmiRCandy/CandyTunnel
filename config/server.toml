@@ -40,6 +40,10 @@ data_port = 51820
 # Randomize data port per packet (UDP/TCP only).
 shuffle_data_port = false
 
+# Shuffle range (used only when shuffle_data_port = true).
+shuffle_port_min = 49152
+shuffle_port_max = 65535
+
 # Mux/FEC settings (UDP/ICMP only).
 enable_multiplex = false
 multiplex_flush_ms = 2

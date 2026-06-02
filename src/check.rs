@@ -36,7 +36,11 @@ pub async fn run_spoof_check(cfg: Arc<Config>, opts: CheckOptions) -> Result<()>
     let sender = RawSender::spawn(cfg.io_channel_capacity)?;
 
     let data_ports = cfg.build_data_port_pool()?;
-    let port_filter = PortFilter::new(cfg.data_port, data_ports.clone());
+    let port_filter = PortFilter::new(
+        cfg.data_port,
+        data_ports.clone(),
+        cfg.shuffle_port_range(),
+    );
 
     let mut allowed = cfg.allowed_peers.clone();
     allowed.push(cfg.peer_real_ip);

@@ -4,7 +4,7 @@
 //! `Config::from_file("config/client.toml")`.
 
 use std::collections::HashSet;
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, UdpSocket};
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use rand::rngs::StdRng;
@@ -71,6 +71,12 @@ pub struct Config {
 
     /// Enable random data port selection per packet (UDP/TCP only).
     pub shuffle_data_port: bool,
+
+    /// Min UDP/TCP data port used when shuffle mode is enabled.
+    pub shuffle_port_min: u16,
+
+    /// Max UDP/TCP data port used when shuffle mode is enabled.
+    pub shuffle_port_max: u16,
 
     /// Enable multiplexing for UDP/ICMP transports.
     pub enable_multiplex: bool,
@@ -187,6 +193,10 @@ struct ConfigFile {
     #[serde(default)]
     protocol: Option<TunnelProtocol>,
     data_port: u16,
+    #[serde(default = "default_shuffle_port_min")]
+    shuffle_port_min: u16,
+    #[serde(default = "default_shuffle_port_max")]
+    shuffle_port_max: u16,
     #[serde(default)]
     enable_multiplex: bool,
     #[serde(default = "default_multiplex_flush_ms")]
@@ -258,6 +268,8 @@ fn default_tun_mtu() -> usize { default_mtu() }
 fn default_channel_capacity() -> usize { 4096 }
 fn default_forward_port() -> u16 { 0 }
 fn default_shuffle_data_port() -> bool { false }
+fn default_shuffle_port_min() -> u16 { SHUFFLE_PORT_MIN }
+fn default_shuffle_port_max() -> u16 { SHUFFLE_PORT_MAX }
 fn default_quic_server_name() -> String { "CandyTunnel".to_string() }
 fn default_quic_cert() -> String { "config/quic_cert.pem".to_string() }
 fn default_quic_key() -> String { "config/quic_key.pem".to_string() }
@@ -331,6 +343,8 @@ impl Config {
             forward_ports: raw.forward_ports,
             forward_port: raw.forward_port,
             shuffle_data_port: raw.shuffle_data_port,
+            shuffle_port_min: raw.shuffle_port_min,
+            shuffle_port_max: raw.shuffle_port_max,
         })
     }
 
@@ -338,6 +352,13 @@ impl Config {
     pub fn build_data_port_pool(&self) -> anyhow::Result<Option<Arc<Vec<u16>>>> {
         if !self.shuffle_data_port {
             return Ok(None);
+        }
+
+        if self.shuffle_port_min == 0 || self.shuffle_port_max == 0 {
+            anyhow::bail!("shuffle_port_min/max must be between 1 and 65535");
+        }
+        if self.shuffle_port_min > self.shuffle_port_max {
+            anyhow::bail!("shuffle_port_min must be <= shuffle_port_max");
         }
 
         let mut hasher = Sha256::new();
@@ -348,41 +369,46 @@ impl Config {
         seed_bytes.copy_from_slice(&seed);
         let mut rng = StdRng::from_seed(seed_bytes);
 
-        let mut ports = Vec::with_capacity(SHUFFLE_PORT_POOL_SIZE);
-        let mut seen = HashSet::with_capacity(SHUFFLE_PORT_POOL_SIZE * 2);
+        let range_len = (self.shuffle_port_max - self.shuffle_port_min + 1) as usize;
+        let pool_size = SHUFFLE_PORT_POOL_SIZE.min(range_len);
+        let attempts = SHUFFLE_PORT_ATTEMPTS.min(range_len.saturating_mul(20)).max(range_len);
+        let used_ports = read_used_ports(self.real_ip);
 
-        for _ in 0..SHUFFLE_PORT_ATTEMPTS {
-            let port = rng.gen_range(SHUFFLE_PORT_MIN..=SHUFFLE_PORT_MAX);
-            if seen.insert(port) {
-                ports.push(port);
-                if ports.len() >= SHUFFLE_PORT_POOL_SIZE {
-                    break;
-                }
+        let mut ports = Vec::with_capacity(pool_size);
+        let mut seen = HashSet::with_capacity(pool_size * 2);
+
+        for _ in 0..attempts {
+            let port = rng.gen_range(self.shuffle_port_min..=self.shuffle_port_max);
+            if !seen.insert(port) {
+                continue;
+            }
+            if used_ports.contains(&port) {
+                continue;
+            }
+            ports.push(port);
+            if ports.len() >= pool_size {
+                break;
             }
         }
 
         if ports.is_empty() {
-            anyhow::bail!("shuffle_data_port enabled but no ports were generated");
-        }
-
-        let mut unavailable = Vec::new();
-        for port in &ports {
-            if !is_port_available(self.real_ip, *port) {
-                unavailable.push(*port);
-            }
-        }
-
-        if !unavailable.is_empty() {
-            let sample: Vec<u16> = unavailable.iter().copied().take(8).collect();
             anyhow::bail!(
-                "shuffle_data_port enabled but {} ports are unavailable on {} (sample: {:?})",
-                unavailable.len(),
-                self.real_ip,
-                sample
+                "shuffle_data_port enabled but no available ports in range {}-{} on {}",
+                self.shuffle_port_min,
+                self.shuffle_port_max,
+                self.real_ip
             );
         }
 
         Ok(Some(Arc::new(ports)))
+    }
+
+    pub fn shuffle_port_range(&self) -> Option<(u16, u16)> {
+        if self.shuffle_data_port {
+            Some((self.shuffle_port_min, self.shuffle_port_max))
+        } else {
+            None
+        }
     }
 
     /// Returns true if `ip` is a trusted peer address.
@@ -440,12 +466,40 @@ pub fn pick_data_port(data_port: u16, pool: &Option<Arc<Vec<u16>>>) -> u16 {
     data_port
 }
 
-fn is_port_available(ip: Ipv4Addr, port: u16) -> bool {
-    let addr = SocketAddrV4::new(ip, port);
-    let tcp_ok = TcpListener::bind(addr).is_ok();
-    if !tcp_ok {
-        return false;
+fn read_used_ports(ip: Ipv4Addr) -> HashSet<u16> {
+    let mut used = HashSet::new();
+    if let Err(e) = collect_ports_from_proc("/proc/net/tcp", ip, &mut used) {
+        log::warn!("unable to read /proc/net/tcp: {}", e);
     }
-    let udp_ok = UdpSocket::bind(addr).is_ok();
-    tcp_ok && udp_ok
+    if let Err(e) = collect_ports_from_proc("/proc/net/udp", ip, &mut used) {
+        log::warn!("unable to read /proc/net/udp: {}", e);
+    }
+    used
+}
+
+fn collect_ports_from_proc(
+    path: &str,
+    ip: Ipv4Addr,
+    out: &mut HashSet<u16>,
+) -> std::io::Result<()> {
+    let content = std::fs::read_to_string(path)?;
+    for line in content.lines().skip(1) {
+        let mut parts = line.split_whitespace();
+        let _slot = parts.next();
+        let Some(local) = parts.next() else { continue; };
+        let mut local_parts = local.split(':');
+        let Some(ip_hex) = local_parts.next() else { continue; };
+        let Some(port_hex) = local_parts.next() else { continue; };
+
+        let Ok(raw_ip) = u32::from_str_radix(ip_hex, 16) else { continue; };
+        let local_ip = Ipv4Addr::from(u32::from_le(raw_ip));
+        if local_ip != ip && local_ip != Ipv4Addr::UNSPECIFIED {
+            continue;
+        }
+
+        if let Ok(port) = u16::from_str_radix(port_hex, 16) {
+            out.insert(port);
+        }
+    }
+    Ok(())
 }

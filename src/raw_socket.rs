@@ -111,10 +111,11 @@ pub struct UdpDatagram {
 pub struct PortFilter {
     single: u16,
     set: Option<Arc<HashSet<u16>>>,
+    range: Option<(u16, u16)>,
 }
 
 impl PortFilter {
-    pub fn new(single: u16, pool: Option<Arc<Vec<u16>>>) -> Self {
+    pub fn new(single: u16, pool: Option<Arc<Vec<u16>>>, range: Option<(u16, u16)>) -> Self {
         let set = pool.and_then(|ports| {
             if ports.is_empty() {
                 None
@@ -122,10 +123,15 @@ impl PortFilter {
                 Some(Arc::new(ports.iter().copied().collect()))
             }
         });
-        Self { single, set }
+        Self { single, set, range }
     }
 
     pub fn matches(&self, port: u16) -> bool {
+        if let Some((min_port, max_port)) = self.range {
+            if port >= min_port && port <= max_port {
+                return true;
+            }
+        }
         if let Some(set) = &self.set {
             set.contains(&port)
         } else {

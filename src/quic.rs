@@ -171,7 +171,7 @@ impl QuicReceiver {
 }
 
 fn spawn_quic_tasks(inner: Arc<Inner>, allowed: Vec<Ipv4Addr>, is_client: bool) {
-    let port_filter = PortFilter::new(inner.data_port, None);
+    let port_filter = PortFilter::new(inner.data_port, None, None);
     let mut receiver = match RawUdpReceiver::spawn(port_filter, allowed, inner.io_capacity) {
         Ok(r) => r,
         Err(e) => {

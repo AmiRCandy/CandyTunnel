@@ -116,6 +116,9 @@ Output format (`latency.txt`):
 | `downlink_protocol` | both | Transport used for packets received by this node (`udp`, `icmp`, `tcp`, or `quic`) |
 | `protocol` | both | Legacy single transport setting; if present, applies to both directions |
 | `data_port` | both | UDP/TCP port for the data channel (must match when using UDP/TCP) |
+| `shuffle_data_port` | both | Randomize data port per packet (UDP/TCP only) |
+| `shuffle_port_min` | both | Minimum UDP/TCP port used when shuffle is enabled |
+| `shuffle_port_max` | both | Maximum UDP/TCP port used when shuffle is enabled |
 | `enable_multiplex` | both | Enable multiplexing for UDP/ICMP (default `false`) |
 | `multiplex_flush_ms` | both | Max wait before flushing a mux batch (ms) |
 | `multiplex_max_payload` | both | Max UDP/ICMP payload size for mux frames (bytes) |
