@@ -126,6 +126,7 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
             cfg.downlink_protocol,
             port_filter,
             cfg.icmp_id,
+            cfg.random_icmp_id,
             allowed,
             cfg.mux_fec_config(),
             cfg.io_channel_capacity,
@@ -136,6 +137,7 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
             data_port:   cfg.data_port,
             data_ports:  data_ports.clone(),
             icmp_id:     cfg.icmp_id,
+            random_icmp_id: cfg.random_icmp_id,
             is_server:   false,
         };
         let mux_fec = if cfg.mux_fec_config().is_enabled()
@@ -240,6 +242,7 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
             cfg.downlink_protocol,
             port_filter,
             cfg.icmp_id,
+            cfg.random_icmp_id,
             allowed,
             cfg.mux_fec_config(),
             cfg.io_channel_capacity,
@@ -250,6 +253,7 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
             data_port:   cfg.data_port,
             data_ports:  data_ports.clone(),
             icmp_id:     cfg.icmp_id,
+            random_icmp_id: cfg.random_icmp_id,
             is_server:   true,
         };
         let mux_fec = if cfg.mux_fec_config().is_enabled()

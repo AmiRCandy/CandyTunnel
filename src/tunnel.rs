@@ -113,6 +113,8 @@ pub struct PeerAddr {
     pub data_ports:  Option<std::sync::Arc<Vec<u16>>>,
     /// ICMP echo identifier for the control channel.
     pub icmp_id:     u16,
+    /// Randomize ICMP echo identifier per packet.
+    pub random_icmp_id: bool,
     /// Whether this endpoint is running in server mode.
     pub is_server:   bool,
 }
@@ -120,6 +122,14 @@ pub struct PeerAddr {
 impl PeerAddr {
     pub fn pick_data_port(&self) -> u16 {
         crate::config::pick_data_port(self.data_port, &self.data_ports)
+    }
+
+    pub fn pick_icmp_id(&self) -> u16 {
+        if self.random_icmp_id {
+            rand::random()
+        } else {
+            self.icmp_id
+        }
     }
 }
 
@@ -486,7 +496,7 @@ impl TunnelManager {
                         OutPacket::Icmp {
                             src_ip:  addr.local_spoof,
                             dst_ip:  addr.peer_real,
-                            id:      addr.icmp_id,
+                            id:      addr.pick_icmp_id(),
                             seq,
                             payload: enc,
                         }

@@ -50,6 +50,7 @@ pub async fn run_spoof_check(cfg: Arc<Config>, opts: CheckOptions) -> Result<()>
         cfg.downlink_protocol,
         port_filter,
         cfg.icmp_id,
+        cfg.random_icmp_id,
         allowed,
         cfg.mux_fec_config(),
         cfg.io_channel_capacity,
@@ -178,7 +179,7 @@ fn build_out_packet(
             Ok(OutPacket::Icmp {
                 src_ip: spoof_ip,
                 dst_ip: cfg.peer_real_ip,
-                id: cfg.icmp_id,
+                id: cfg.pick_icmp_id(),
                 seq: (seq & 0xffff) as u16,
                 payload,
             })

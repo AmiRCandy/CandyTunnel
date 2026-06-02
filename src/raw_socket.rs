@@ -196,11 +196,13 @@ impl RawReceiver {
     /// Spawn background threads for reception and return a `RawReceiver`.
     ///
     /// `icmp_id` – the ICMP identifier to match (filters out foreign pings).
+    /// `allow_any_icmp_id` – accept any ICMP identifier.
     /// `allowed` – set of peer IPs whose packets are trusted.
     pub fn spawn(
         protocol:    TunnelProtocol,
         port_filter: PortFilter,
         icmp_id:     u16,
+        allow_any_icmp_id: bool,
         allowed:     Vec<Ipv4Addr>,
         mux_fec:     MuxFecConfig,
         capacity:    usize,
@@ -230,7 +232,14 @@ impl RawReceiver {
                 std::thread::Builder::new()
                     .name("raw-recv-icmp".into())
                     .spawn(move || {
-                        icmp_recv_loop(icmp_fd, icmp_id, &allowed2, tx2, mux_fec2);
+                        icmp_recv_loop(
+                            icmp_fd,
+                            icmp_id,
+                            allow_any_icmp_id,
+                            &allowed2,
+                            tx2,
+                            mux_fec2,
+                        );
                     })
                     .context("spawn icmp recv thread")?;
             }
@@ -467,6 +476,7 @@ fn udp_payload_loop(
 fn icmp_recv_loop(
     fd:      RawFd,
     icmp_id: u16,
+    allow_any_icmp_id: bool,
     allowed: &[Ipv4Addr],
     tx:      mpsc::Sender<InPacket>,
     mux_fec: MuxFecConfig,
@@ -497,9 +507,9 @@ fn icmp_recv_loop(
             continue;
         }
 
-        // Match our ICMP identifier
+        // Match our ICMP identifier unless randomization is enabled.
         let id = u16::from_be_bytes([icmp_data[4], icmp_data[5]]);
-        if id != icmp_id {
+        if !allow_any_icmp_id && id != icmp_id {
             continue;
         }
 

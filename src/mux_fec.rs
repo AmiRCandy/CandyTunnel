@@ -518,7 +518,7 @@ impl Encoder {
                 OutPacket::Icmp {
                     src_ip: self.addr.local_spoof,
                     dst_ip: self.addr.peer_real,
-                    id: self.addr.icmp_id,
+                    id: self.addr.pick_icmp_id(),
                     seq,
                     payload,
                 }

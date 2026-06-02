@@ -58,6 +58,9 @@ fec_group_size = 4
 # must match the server config.
 icmp_id = 0x4321
 
+# Randomize ICMP echo identifier per packet.
+random_icmp_id = false
+
 # QUIC settings (used only when uplink/downlink are set to "quic").
 quic_server_name = "CandyTunnel"
 quic_cert = "config/quic_cert.pem"

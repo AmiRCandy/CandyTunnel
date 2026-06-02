@@ -127,6 +127,9 @@ pub struct Config {
     /// from regular ping traffic.
     pub icmp_id: u16,
 
+    /// Randomize ICMP echo identifier per packet.
+    pub random_icmp_id: bool,
+
     /// Whitelist of peer real IPs whose packets are accepted. In addition to
     /// `peer_real_ip`, any address in this list is trusted.
     pub allowed_peers: Vec<Ipv4Addr>,
@@ -228,6 +231,8 @@ struct ConfigFile {
     #[serde(default = "default_auto_tune")]
     auto_tune: bool,
     icmp_id: u16,
+    #[serde(default = "default_random_icmp_id")]
+    random_icmp_id: bool,
     #[serde(default)]
     allowed_peers: Vec<Ipv4Addr>,
     #[serde(default = "default_tunnel_count")]
@@ -285,6 +290,7 @@ fn default_multiplex_max_payload() -> usize { 1200 }
 fn default_fec_group_size() -> u8 { 4 }
 fn default_io_channel_capacity() -> usize { 4096 }
 fn default_runtime_worker_threads() -> usize { 0 }
+fn default_random_icmp_id() -> bool { false }
 
 const SHUFFLE_PORT_MIN: u16 = 49152;
 const SHUFFLE_PORT_MAX: u16 = 65535;
@@ -327,6 +333,7 @@ impl Config {
             perf_mode: raw.perf_mode,
             auto_tune: raw.auto_tune,
             icmp_id: raw.icmp_id,
+            random_icmp_id: raw.random_icmp_id,
             allowed_peers: raw.allowed_peers,
             tunnel_count: raw.tunnel_count,
             pre_shared_key: raw.pre_shared_key,
@@ -453,6 +460,14 @@ impl Config {
             multiplex_max_payload: self.multiplex_max_payload.min(self.mtu.max(256)),
             enable_fec: self.enable_fec,
             fec_group_size: self.fec_group_size,
+        }
+    }
+
+    pub fn pick_icmp_id(&self) -> u16 {
+        if self.random_icmp_id {
+            rand::random()
+        } else {
+            self.icmp_id
         }
     }
 }

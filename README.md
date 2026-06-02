@@ -125,6 +125,7 @@ Output format (`latency.txt`):
 | `enable_fec` | both | Enable XOR FEC for UDP/ICMP (default `false`) |
 | `fec_group_size` | both | Data frames per parity frame (>=2) |
 | `icmp_id` | both | ICMP echo identifier (must match when using ICMP) |
+| `random_icmp_id` | both | Randomize ICMP echo identifier per packet (disables ICMP id filtering) |
 | `quic_server_name` | both | QUIC SNI/server name used by client (must match server cert) |
 | `quic_cert` | both | QUIC certificate PEM path (server only) |
 | `quic_key` | both | QUIC private key PEM path (server only) |
