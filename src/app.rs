@@ -126,7 +126,9 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
         cfg.shuffle_port_range(),
     );
 
-    let sender = RawSender::spawn(cfg.io_channel_capacity)?;
+    let xor_cipher = cfg.xor_cipher();
+    log::debug!("client xor_encryption={}", xor_cipher.is_some());
+    let sender = RawSender::spawn(cfg.io_channel_capacity, xor_cipher.clone())?;
 
     let mut allowed = cfg.allowed_peers.clone();
     allowed.push(cfg.peer_real_ip);
@@ -145,6 +147,7 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
             allowed,
             cfg.mux_fec_config(),
             cfg.io_channel_capacity,
+            xor_cipher,
         )?;
         let peer_addr = PeerAddr {
             local_spoof: cfg.pick_spoofed_ip(),
@@ -257,7 +260,9 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
         cfg.shuffle_port_range(),
     );
 
-    let sender = RawSender::spawn(cfg.io_channel_capacity)?;
+    let xor_cipher = cfg.xor_cipher();
+    log::debug!("server xor_encryption={}", xor_cipher.is_some());
+    let sender = RawSender::spawn(cfg.io_channel_capacity, xor_cipher.clone())?;
 
     let mut allowed = if allow_any { Vec::new() } else { cfg.allowed_peers.clone() };
     if !allow_any {
@@ -278,6 +283,7 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
             allowed,
             cfg.mux_fec_config(),
             cfg.io_channel_capacity,
+            xor_cipher,
         )?;
         let peer_addr = PeerAddr {
             local_spoof: cfg.pick_spoofed_ip(),

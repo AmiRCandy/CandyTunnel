@@ -35,6 +35,7 @@ use async_channel as mpsc;
 use crate::config::TunnelProtocol;
 use crate::packet::CandyPacket;
 use crate::mux_fec::{decode_packets_from_frame, decode_payload, FecDecoder, MuxFecConfig};
+use crate::xor::XorCipher;
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -163,8 +164,11 @@ pub struct RawSender {
 
 impl RawSender {
     /// Spawn the background sender thread and return a `RawSender` handle.
-    pub fn spawn(capacity: usize) -> Result<Self> {
-        log::debug!("raw sender spawn capacity={}", capacity.max(1));
+    ///
+    /// When `xor` is `Some`, every outgoing packet payload is XOR-encrypted
+    /// before transmission.
+    pub fn spawn(capacity: usize, xor: Option<XorCipher>) -> Result<Self> {
+        log::debug!("raw sender spawn capacity={} xor={}", capacity.max(1), xor.is_some());
         let fd = create_raw_send_socket()?;
         let cap = capacity.max(1);
         let (tx, rx): (mpsc::Sender<OutPacket>, mpsc::Receiver<OutPacket>) = mpsc::bounded(cap);
@@ -175,6 +179,11 @@ impl RawSender {
             .name("raw-send".into())
             .spawn(move || {
                 while let Ok(out) = rx.recv_blocking() {
+                    // Optionally encrypt the payload before building the wire packet.
+                    let out = match &xor {
+                        Some(cipher) => encrypt_out_packet(out, cipher),
+                        None => out,
+                    };
                     if let Err(e) = send_out_packet(fd, out) {
                         log::warn!("raw-send error: {}", e);
                     }
@@ -218,13 +227,15 @@ impl RawReceiver {
         allowed:     Vec<Ipv4Addr>,
         mux_fec:     MuxFecConfig,
         capacity:    usize,
+        xor:         Option<XorCipher>,
     ) -> Result<Self> {
         log::debug!(
-            "raw receiver spawn proto={:?} allow_any_icmp_id={} allowed_peers={} mux_fec={}",
+            "raw receiver spawn proto={:?} allow_any_icmp_id={} allowed_peers={} mux_fec={} xor={}",
             protocol,
             allow_any_icmp_id,
             allowed.len(),
-            mux_fec.is_enabled()
+            mux_fec.is_enabled(),
+            xor.is_some(),
         );
         let cap = capacity.max(1);
         let (tx, rx): (mpsc::Sender<InPacket>, mpsc::Receiver<InPacket>) = mpsc::bounded(cap);
@@ -236,10 +247,11 @@ impl RawReceiver {
                 let allowed2 = allowed;
                 let mux_fec2 = mux_fec.clone();
                 let port_filter2 = port_filter.clone();
+                let xor2 = xor;
                 std::thread::Builder::new()
                     .name("raw-recv-udp".into())
                     .spawn(move || {
-                        udp_recv_loop(udp_fd, port_filter2, &allowed2, tx2, mux_fec2);
+                        udp_recv_loop(udp_fd, port_filter2, &allowed2, tx2, mux_fec2, xor2.as_ref());
                     })
                     .context("spawn udp recv thread")?;
             }
@@ -248,6 +260,7 @@ impl RawReceiver {
                 let tx2      = tx;
                 let allowed2 = allowed;
                 let mux_fec2 = mux_fec.clone();
+                let xor2 = xor;
                 std::thread::Builder::new()
                     .name("raw-recv-icmp".into())
                     .spawn(move || {
@@ -258,6 +271,7 @@ impl RawReceiver {
                             &allowed2,
                             tx2,
                             mux_fec2,
+                            xor2.as_ref(),
                         );
                     })
                     .context("spawn icmp recv thread")?;
@@ -267,10 +281,11 @@ impl RawReceiver {
                 let tx2      = tx;
                 let allowed2 = allowed;
                 let mux_fec2 = mux_fec.clone();
+                let xor2 = xor;
                 std::thread::Builder::new()
                     .name("raw-recv-proto58".into())
                     .spawn(move || {
-                        proto58_recv_loop(proto_fd, &allowed2, tx2, mux_fec2);
+                        proto58_recv_loop(proto_fd, &allowed2, tx2, mux_fec2, xor2.as_ref());
                     })
                     .context("spawn proto58 recv thread")?;
             }
@@ -279,10 +294,11 @@ impl RawReceiver {
                 let tx2      = tx;
                 let allowed2 = allowed;
                 let port_filter2 = port_filter.clone();
+                let xor2 = xor;
                 std::thread::Builder::new()
                     .name("raw-recv-tcp".into())
                     .spawn(move || {
-                        tcp_recv_loop(tcp_fd, port_filter2, &allowed2, tx2);
+                        tcp_recv_loop(tcp_fd, port_filter2, &allowed2, tx2, xor2.as_ref());
                     })
                     .context("spawn tcp recv thread")?;
             }
@@ -406,6 +422,27 @@ fn send_out_packet(fd: RawFd, out: OutPacket) -> Result<()> {
     }
 }
 
+/// Encrypt the payload bytes of an [`OutPacket`] using the supplied cipher.
+fn encrypt_out_packet(pkt: OutPacket, cipher: &XorCipher) -> OutPacket {
+    match pkt {
+        OutPacket::Udp { src_ip, dst_ip, src_port, dst_port, payload } =>
+            OutPacket::Udp { src_ip, dst_ip, src_port, dst_port,
+                payload: cipher.encrypt(&payload) },
+        OutPacket::Icmp { src_ip, dst_ip, id, seq, payload } =>
+            OutPacket::Icmp { src_ip, dst_ip, id, seq,
+                payload: cipher.encrypt(&payload) },
+        OutPacket::IcmpReply { src_ip, dst_ip, id, seq, payload } =>
+            OutPacket::IcmpReply { src_ip, dst_ip, id, seq,
+                payload: cipher.encrypt(&payload) },
+        OutPacket::Proto58 { src_ip, dst_ip, payload } =>
+            OutPacket::Proto58 { src_ip, dst_ip,
+                payload: cipher.encrypt(&payload) },
+        OutPacket::Tcp { src_ip, dst_ip, src_port, dst_port, seq, ack, flags, payload } =>
+            OutPacket::Tcp { src_ip, dst_ip, src_port, dst_port, seq, ack, flags,
+                payload: cipher.encrypt(&payload) },
+    }
+}
+
 fn raw_sendto(fd: RawFd, data: &[u8], dst: Ipv4Addr) -> Result<()> {
     let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
     addr.sin_family = libc::AF_INET as libc::sa_family_t;
@@ -436,6 +473,7 @@ fn udp_recv_loop(
     allowed:   &[Ipv4Addr],
     tx:        mpsc::Sender<InPacket>,
     mux_fec:   MuxFecConfig,
+    xor:       Option<&XorCipher>,
 ) {
     let mut buf = vec![0u8; 65535];
     let mut fec_state = if mux_fec.enable_fec { Some(FecDecoder::new()) } else { None };
@@ -470,7 +508,14 @@ fn udp_recv_loop(
         if udp_data.len() < UDP_HDR_LEN {
             continue;
         }
-        let payload = bytes::Bytes::copy_from_slice(&udp_data[UDP_HDR_LEN..]);
+        let raw_payload = bytes::Bytes::copy_from_slice(&udp_data[UDP_HDR_LEN..]);
+        let payload = match xor {
+            Some(c) => match c.decrypt(raw_payload) {
+                Some(p) => p,
+                None => { log::trace!("udp xor decrypt failed"); continue; }
+            },
+            None => raw_payload,
+        };
         if mux_fec.is_enabled() {
             match decode_payload(payload) {
                 Ok(frame) => match decode_packets_from_frame(frame, fec_state.as_mut()) {
@@ -546,6 +591,7 @@ fn icmp_recv_loop(
     allowed: &[Ipv4Addr],
     tx:      mpsc::Sender<InPacket>,
     mux_fec: MuxFecConfig,
+    xor:     Option<&XorCipher>,
 ) {
     let mut buf = vec![0u8; 65535];
     let mut fec_state = if mux_fec.enable_fec { Some(FecDecoder::new()) } else { None };
@@ -581,7 +627,14 @@ fn icmp_recv_loop(
             continue;
         }
 
-        let payload = bytes::Bytes::copy_from_slice(&icmp_data[ICMP_ECHO_HDR_LEN..]);
+        let raw_payload = bytes::Bytes::copy_from_slice(&icmp_data[ICMP_ECHO_HDR_LEN..]);
+        let payload = match xor {
+            Some(c) => match c.decrypt(raw_payload) {
+                Some(p) => p,
+                None => { log::trace!("icmp xor decrypt failed"); continue; }
+            },
+            None => raw_payload,
+        };
         if mux_fec.is_enabled() {
             match decode_payload(payload) {
                 Ok(frame) => match decode_packets_from_frame(frame, fec_state.as_mut()) {
@@ -610,6 +663,7 @@ fn proto58_recv_loop(
     allowed: &[Ipv4Addr],
     tx:      mpsc::Sender<InPacket>,
     mux_fec: MuxFecConfig,
+    xor:     Option<&XorCipher>,
 ) {
     let mut buf = vec![0u8; 65535];
     let mut fec_state = if mux_fec.enable_fec { Some(FecDecoder::new()) } else { None };
@@ -629,7 +683,14 @@ fn proto58_recv_loop(
         if data.len() < ihl {
             continue;
         }
-        let payload = bytes::Bytes::copy_from_slice(&data[ihl..]);
+        let raw_payload = bytes::Bytes::copy_from_slice(&data[ihl..]);
+        let payload = match xor {
+            Some(c) => match c.decrypt(raw_payload) {
+                Some(p) => p,
+                None => { log::trace!("proto58 xor decrypt failed"); continue; }
+            },
+            None => raw_payload,
+        };
 
         if mux_fec.is_enabled() {
             match decode_payload(payload) {
@@ -659,6 +720,7 @@ fn tcp_recv_loop(
     port_filter: PortFilter,
     allowed:   &[Ipv4Addr],
     tx:        mpsc::Sender<InPacket>,
+    xor:       Option<&XorCipher>,
 ) {
     let mut buf = vec![0u8; 65535];
     loop {
@@ -689,12 +751,20 @@ fn tcp_recv_loop(
             continue;
         }
 
-        let payload = tcp.payload();
-        if payload.is_empty() {
+        let raw_payload = tcp.payload();
+        if raw_payload.is_empty() {
             continue;
         }
 
-        match CandyPacket::decode(Bytes::copy_from_slice(payload)) {
+        let payload = match xor {
+            Some(c) => match c.decrypt(Bytes::copy_from_slice(raw_payload)) {
+                Some(p) => p,
+                None => { log::trace!("tcp xor decrypt failed"); continue; }
+            },
+            None => Bytes::copy_from_slice(raw_payload),
+        };
+
+        match CandyPacket::decode(payload) {
             Ok(pkt) => {
                 let _ = tx.send_blocking(InPacket { src_ip, pkt });
             }

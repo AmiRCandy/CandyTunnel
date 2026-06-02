@@ -6,6 +6,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 pub mod config;
 pub mod packet;
 pub mod raw_socket;
+pub mod xor;
 pub mod tunnel;
 pub mod mux_fec;
 pub mod quic;

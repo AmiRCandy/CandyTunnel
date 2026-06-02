@@ -14,6 +14,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::mux_fec::MuxFecConfig;
+use crate::xor::XorCipher;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -181,6 +182,17 @@ pub struct Config {
     /// Legacy single port (TCP/UDP). Used only if `forward_ports` is empty.
     /// Set to 0 to forward all ports.
     pub forward_port: u16,
+
+    /// Enable XOR stream-cipher obfuscation on all wire frames.
+    /// When true, every outgoing frame is encrypted and every incoming frame
+    /// is decrypted using the `xor_key`.  Both sides must have the same
+    /// setting and the same key.
+    pub enable_xor: bool,
+
+    /// Key string for the XOR cipher (any length, hashed internally with
+    /// SHA-256).  Defaults to `pre_shared_key` when left empty so you only
+    /// need to set one key in the config.
+    pub xor_key: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -267,6 +279,10 @@ struct ConfigFile {
     forward_port: u16,
     #[serde(default = "default_shuffle_data_port")]
     shuffle_data_port: bool,
+    #[serde(default = "default_enable_xor")]
+    enable_xor: bool,
+    #[serde(default)]
+    xor_key: String,
 }
 
 fn default_tunnel_count() -> usize { 4 }
@@ -302,6 +318,7 @@ fn default_io_channel_capacity() -> usize { 16384 }
 fn default_runtime_worker_threads() -> usize { 0 }
 fn default_random_icmp_id() -> bool { false }
 fn default_log_level() -> String { "info".to_string() }
+fn default_enable_xor() -> bool { false }
 
 const SHUFFLE_PORT_MIN: u16 = 49152;
 const SHUFFLE_PORT_MAX: u16 = 65535;
@@ -364,6 +381,14 @@ impl Config {
             shuffle_data_port: raw.shuffle_data_port,
             shuffle_port_min: raw.shuffle_port_min,
             shuffle_port_max: raw.shuffle_port_max,
+            enable_xor: raw.enable_xor,
+            // When xor_key is not set, fall back to pre_shared_key so a user
+            // only needs to configure one secret.
+            xor_key: if raw.xor_key.is_empty() {
+                raw.pre_shared_key.clone()
+            } else {
+                raw.xor_key
+            },
         })
     }
 
@@ -480,6 +505,15 @@ impl Config {
             rand::random()
         } else {
             self.icmp_id
+        }
+    }
+
+    /// Return an [`XorCipher`] if XOR obfuscation is enabled, or `None`.
+    pub fn xor_cipher(&self) -> Option<XorCipher> {
+        if self.enable_xor {
+            Some(XorCipher::new(&self.xor_key))
+        } else {
+            None
         }
     }
 }

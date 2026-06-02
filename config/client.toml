@@ -86,6 +86,21 @@ quic_max_streams_bidi = 256
 # Must match the server config exactly.
 pre_shared_key = "change-this-to-a-random-secret-key-at-least-32-chars"
 
+# ─────────────────────────────────────────────────────────────────────────────
+# XOR Stream-Cipher Obfuscation
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Enable XOR-CTR stream cipher on all outgoing and incoming wire frames.
+# When true every frame is encrypted before sending and decrypted on arrival.
+# Both client and server MUST have the same setting and the same xor_key.
+# Provides traffic obfuscation / DPI evasion.
+enable_xor = false
+
+# Key for the XOR cipher (any string, any length – hashed with SHA-256).
+# If left empty, `pre_shared_key` is used automatically so you only need
+# one secret in your config.
+# xor_key = ""   # defaults to pre_shared_key when empty
+
 # Logging level: trace, debug, info, warn, error.
 log_level = "info"
 
