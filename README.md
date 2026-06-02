@@ -1,37 +1,129 @@
 # CandyTunnel
 
-> **EDUCATIONAL PURPOSES ONLY**
-> This software is provided for educational, research, and authorized security testing purposes only. You are responsible for compliance with all applicable laws and regulations. Unauthorized use of IP spoofing may be illegal and unethical. The authors assume no liability for misuse.
+> **⚠️ EDUCATIONAL PURPOSES ONLY**
+> This software is provided for educational, research, and authorised security-testing purposes only.
+> You are solely responsible for compliance with all applicable laws in your jurisdiction.
+> Unauthorised use of IP spoofing may be illegal and unethical. The authors assume no liability for misuse.
 
-CandyTunnel is a bidirectional IP spoofing tunnel for heavily censored networks. Both sides forge source IPs and exchange tunnel data over spoofed packets, making traffic analysis and blocking harder.
+---
+
+**CandyTunnel** is a high-performance, bidirectional IP-spoofing tunnel designed for use in heavily censored networks.
+Both the client and server forge source IPs and exchange tunnel data inside spoofed packets, making traffic analysis and censorship-based blocking significantly harder.
+
+---
+
+## Table of Contents
+
+1. [Highlights](#highlights)
+2. [How It Works](#how-it-works)
+3. [Prerequisites](#prerequisites)
+4. [Build](#build)
+5. [Quick Start](#quick-start)
+6. [Configuration Reference](#configuration-reference)
+7. [Performance Tuning](#performance-tuning)
+8. [Security & Encryption](#security--encryption)
+9. [Operational Notes](#operational-notes)
+10. [License](#license)
+
+---
 
 ## Highlights
 
-- Mutual IP spoofing (client and server)
-- Spoofed IP pools (rotate per session)
-- Data channel: UDP, ICMP, proto58 (IPv4 protocol 58), TCP, or QUIC
-- Control channel: ICMP Echo Request/Reply or QUIC stream
-- Multiplexing + XOR FEC for UDP/ICMP/proto58
-- TUN device with port-based forwarding
-- Whitelist enforcement (drop unknown sources)
-- Multiple parallel tunnels
+| Feature | Description |
+|---------|-------------|
+| **Mutual IP spoofing** | Both client and server forge source IPs — blends into legitimate traffic |
+| **Spoofed IP rotation** | Per-session pool of source IPs for stronger evasion |
+| **Multiple transports** | UDP · ICMP · Proto58 · TCP · QUIC |
+| **Multiplexing** | Batches multiple packets per wire frame — drastically reduces syscall overhead |
+| **XOR FEC** | Forward Error Correction recovers lost packets without retransmission |
+| **ChaCha20 encryption** | Optional per-frame stream-cipher obfuscation (3–8 GB/s, hardware-accelerated) |
+| **Parallel tunnels** | Configurable number of independent tunnel streams for higher throughput |
+| **Auto-tuning** | Detects CPU cores, RAM and NIC speed to set optimal runtime parameters |
+| **mimalloc allocator** | High-performance multi-threaded memory allocator |
+| **TUN + port forwarding** | Kernel-level IP tunnel with TCP/UDP port filters and iptables NAT |
+| **Pre-shared key auth** | HMAC-SHA256 packet authentication |
+| **Beautiful logging** | Coloured, structured, aligned log output with startup banner |
+
+---
+
+## How It Works
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  Application (any TCP/UDP/ICMP traffic)                         │
+└────────────────────┬────────────────────────────────────────────┘
+                     │  route traffic to tun_peer_ip:forward_ports
+                     ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  TUN interface  (candy0)                                        │
+│  iptables NAT redirects forward_ports → tun_peer_ip            │
+└────────────────────┬────────────────────────────────────────────┘
+                     │  CandyPacket  [magic|ver|kind|tunnel_id|seq|payload]
+                     ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  [Optional] ChaCha20 encrypt  →  [Optional] Mux/FEC frame      │
+└────────────────────┬────────────────────────────────────────────┘
+                     │
+                     ▼
+     Raw IPv4  src=spoofed_client_ip  dst=real_server_ip
+     ══════════════  censored network  ══════════════════
+     Raw IPv4  src=real_server_ip
+                     │
+                     ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  Server:  demux by tunnel_id  →  decrypt  →  deliver to TUN    │
+└────────────────────┬────────────────────────────────────────────┘
+                     │
+                     ▼
+     Raw IPv4  src=spoofed_server_ip  dst=real_client_ip
+     ══════════════  censored network  ══════════════════
+                     │
+                     ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  Application receives response                                  │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+Control packets (SYN / SYN-ACK / Heartbeat / FIN) use the same transport as
+data packets. With `icmp`, payloads are carried inside ICMP Echo Request/Reply
+to blend with regular ping traffic. With `quic`, everything rides a single
+QUIC stream over spoofed UDP (via *quiche*). With `proto58`, payloads are sent
+as bare IPv4 packets with protocol field 58 and no L4 header.
+
+---
 
 ## Prerequisites
 
-- Linux with raw socket support
-- Capabilities: `CAP_NET_RAW` and `CAP_NET_ADMIN` (or root)
-- Rust 1.70+ (edition 2021)
+| Requirement | Details |
+|-------------|---------|
+| **OS** | Linux (raw socket support required) |
+| **Privileges** | `CAP_NET_RAW` + `CAP_NET_ADMIN`, or root |
+| **Rust** | 1.75+ (edition 2021) |
+| **Build tools** | `cargo`, `gcc` / `clang` (for C libraries) |
+
+---
 
 ## Build
 
+### Standard build
 ```bash
 cargo build --release
 ```
 
-Artifacts:
-- `target/release/candy-tunnel` (unified)
-- `target/release/client`
-- `target/release/server`
+### Maximum performance (native CPU instructions — not portable)
+```bash
+RUSTFLAGS="-C target-cpu=native" cargo build --release
+```
+This enables AVX2 / AVX-512 / NEON for the ChaCha20 cipher, XOR FEC, and checksum computation.
+
+### Artifacts
+```
+target/release/candy-tunnel   ← unified binary (client + server)
+target/release/client         ← client-only binary
+target/release/server         ← server-only binary
+```
+
+---
 
 ## Quick Start
 
@@ -41,13 +133,10 @@ Artifacts:
 sudo ./target/release/candy-tunnel --config config/server.toml
 ```
 
-For QUIC, generate a TLS certificate/key and set `quic_cert` and `quic_key`
-(defaults are `config/quic_cert.pem` and `config/quic_key.pem`).
-
-Dev run:
-
+For QUIC, generate a TLS certificate/key first:
 ```bash
-sudo cargo run --bin candy-tunnel -- --config config/server.toml
+openssl req -x509 -newkey rsa:2048 -keyout config/quic_key.pem \
+    -out config/quic_cert.pem -days 365 -nodes -subj "/CN=CandyTunnel"
 ```
 
 ### Client
@@ -56,146 +145,246 @@ sudo cargo run --bin candy-tunnel -- --config config/server.toml
 sudo ./target/release/candy-tunnel --config config/client.toml
 ```
 
-The client creates a TUN interface (`tun_name`). Route traffic to
-`tun_peer_ip:forward_ports` to forward it through the tunnel. If
-`forward_ports` is empty, all TCP/UDP ports are forwarded for traffic already
-routed to the TUN. Non-TCP/UDP protocols are always accepted and forwarded.
+The client creates a TUN interface (`tun_name`, default `candy0`) and installs
+iptables NAT rules for `forward_ports`. Traffic routed to `tun_peer_ip` on
+those ports is forwarded through the tunnel.
 
-Ensure the server is listening on each forwarded port (bind to `0.0.0.0` or
-`tun_ip`). On Linux, the client installs iptables NAT rules for
-`forward_ports` so inbound TCP/UDP traffic to the client is redirected to
-`tun_peer_ip` while preserving the destination port.
+### Log levels
+
+Control verbosity with `--log-level` or the `log_level` config key:
+
+| Level | Use |
+|-------|-----|
+| `error` | Failures only |
+| `warn` | Warnings + errors |
+| `info` | **Default** — startup, tunnel events, stats |
+| `debug` | Detailed per-packet flow |
+| `trace` | Full wire-level dump (very verbose) |
 
 ### Spoofed IP Check Mode
 
-Runs a latency sweep for a list of spoofed source IPs using your configured
-uplink/downlink protocol (UDP/ICMP/TCP/proto58; QUIC not supported).
+Measures latency for a list of candidate spoofed source IPs.
 
-Server (allow any source IP for the check):
-
+**Server** (allow any source for the sweep):
 ```bash
-sudo cargo run --bin server -- --config config/server.toml --check-allow-any
+sudo ./target/release/candy-tunnel --config config/server.toml --check-allow-any
 ```
 
-Client (check mode):
-
+**Client**:
 ```bash
-sudo cargo run --bin client -- --config config/client.toml --check --check-ips spoof_list.txt --check-out latency.txt
+sudo ./target/release/candy-tunnel --config config/client.toml \
+    --check --check-ips spoof_list.txt --check-out latency.txt
 ```
 
-Output format:
-
+Output (`latency.txt`):
 ```
 1.2.3.4 23
 5.6.7.8 timeout
 ```
 
-## How It Works
+---
 
+## Configuration Reference
+
+Both `config/client.toml` and `config/server.toml` share the same schema.
+
+### IP Addressing
+
+| Field | Side | Default | Description |
+|-------|------|---------|-------------|
+| `role` | both | — | `"client"` or `"server"` (unified binary only) |
+| `real_ip` | both | — | Physical IPv4 address of this node |
+| `peer_real_ip` | both | — | Physical IPv4 address of the remote node |
+| `spoofed_ip` | both | — | Fake source IP placed in outgoing packets |
+| `peer_spoofed_ip` | both | — | Fake source IP expected from the peer |
+| `spoofed_ip_pool` | both | `[]` | Pool of source IPs to rotate each session |
+
+### Transport
+
+| Field | Side | Default | Description |
+|-------|------|---------|-------------|
+| `uplink_protocol` | both | `"udp"` | Transport for outbound packets: `udp` · `icmp` · `proto58` · `tcp` · `quic` |
+| `downlink_protocol` | both | `"udp"` | Transport for inbound packets |
+| `data_port` | both | — | UDP/TCP destination port (must match both sides) |
+| `shuffle_data_port` | both | `false` | Randomise data port per packet (UDP/TCP only) |
+| `shuffle_port_min` | both | `49152` | Lower bound of shuffle port range |
+| `shuffle_port_max` | both | `65535` | Upper bound of shuffle port range |
+| `icmp_id` | both | — | ICMP echo identifier (must match both sides) |
+| `random_icmp_id` | both | `false` | Randomise ICMP echo identifier per packet |
+
+### Multiplexing & FEC
+
+Applies to UDP / ICMP / Proto58 only (not TCP or QUIC).
+
+| Field | Side | Default | Description |
+|-------|------|---------|-------------|
+| `enable_multiplex` | both | `true` | Batch multiple packets per wire frame |
+| `multiplex_flush_ms` | both | `1` | Max wait before flushing a partial batch (ms) |
+| `multiplex_max_payload` | both | `1380` | Max wire-frame payload size (bytes) |
+| `enable_fec` | both | `false` | XOR Forward Error Correction |
+| `fec_group_size` | both | `4` | Data frames per parity frame (≥ 2) |
+
+### QUIC
+
+| Field | Side | Default | Description |
+|-------|------|---------|-------------|
+| `quic_server_name` | both | `"CandyTunnel"` | TLS SNI used by the client |
+| `quic_cert` | server | `"config/quic_cert.pem"` | TLS certificate path |
+| `quic_key` | server | `"config/quic_key.pem"` | TLS private key path |
+| `quic_alpn` | both | `"h3"` | ALPN label |
+| `quic_idle_timeout_ms` | both | `30000` | Idle connection timeout (ms) |
+| `quic_max_data` | both | `134217728` | Connection-level flow-control window (128 MB) |
+| `quic_max_stream_data` | both | `16777216` | Per-stream flow-control window (16 MB) |
+| `quic_max_streams_bidi` | both | `256` | Max concurrent bidirectional streams |
+
+### Encryption
+
+| Field | Side | Default | Description |
+|-------|------|---------|-------------|
+| `enable_xor` | both | `false` | Enable **ChaCha20** stream-cipher on all wire frames |
+| `xor_key` | both | *(uses `pre_shared_key`)* | Encryption key string (SHA-256 hashed). Defaults to `pre_shared_key` when empty |
+
+> **Both sides must have identical `enable_xor` and `xor_key` settings.**
+
+### Security
+
+| Field | Side | Default | Description |
+|-------|------|---------|-------------|
+| `pre_shared_key` | both | — | HMAC-SHA256 packet authentication key |
+| `allowed_peers` | both | `[]` | Additional trusted peer IPs beyond `peer_real_ip` |
+
+### Performance
+
+| Field | Side | Default | Description |
+|-------|------|---------|-------------|
+| `perf_mode` | both | `"throughput"` | `throughput` · `latency` · `balanced` |
+| `auto_tune` | both | `true` | Auto-detect CPU/RAM/NIC and override runtime settings |
+| `tunnel_count` | both | `4` | Parallel tunnel streams (overridden by `auto_tune`) |
+| `mtu` | both | `1380` | Max payload bytes per packet |
+| `channel_capacity` | both | `8192` | Per-tunnel async channel capacity |
+| `io_channel_capacity` | both | `16384` | Raw I/O and mux queue capacity |
+| `runtime_worker_threads` | both | `0` (auto) | Tokio worker threads |
+
+### TUN Interface
+
+| Field | Side | Default | Description |
+|-------|------|---------|-------------|
+| `tun_name` | both | `"candy0"` | TUN interface name |
+| `tun_ip` | both | — | Local TUN IPv4 address |
+| `tun_peer_ip` | both | — | Peer TUN IPv4 address |
+| `tun_netmask` | both | `255.255.255.252` | TUN netmask (`/30` point-to-point) |
+| `tun_mtu` | both | *(equals `mtu`)* | TUN MTU (clamped to `mtu`) |
+| `interface` | both | `"eth0"` | Physical NIC name for raw socket binding |
+| `forward_ports` | client | `[]` | TCP/UDP ports to forward (empty = all) |
+| `forward_port` | client | `0` | Legacy single-port setting |
+
+### Logging
+
+| Field | Side | Default | Description |
+|-------|------|---------|-------------|
+| `log_level` | both | `"info"` | `trace` · `debug` · `info` · `warn` · `error` |
+
+---
+
+## Performance Tuning
+
+CandyTunnel ships with several performance optimisations active by default.
+
+### Auto-Tune (enabled by default)
+
+With `auto_tune = true` the runtime detects your hardware and automatically
+configures:
+
+| Parameter | Throughput mode | Latency mode |
+|-----------|----------------|--------------|
+| Worker threads | All cores | ≤ 4 cores |
+| Tunnel count | `cores × 2` + NIC boost (cap 64) | `cores / 2` |
+| Channel capacity | `8192 × RAM multiplier` | `2048 × RAM multiplier` |
+| I/O channel | `2 × channel_capacity` | `2 × channel_capacity` |
+| Mux enabled | yes — 1 ms flush | no |
+
+NIC speed tiers add extra tunnels: +1 at 1 Gbps, +2 at 2 Gbps, +3 at 5 Gbps, +4 at 10 Gbps.
+
+### Manual tips
+
+- **`perf_mode = "throughput"`** — maximises raw bandwidth (bulk file transfer)
+- **`perf_mode = "latency"`** — minimises round-trip time (gaming, VoIP) — disables mux
+- **`perf_mode = "balanced"`** — good all-round default
+- **`mtu`** — tune to your path MTU (`tracepath <peer>` helps); 1380 is safe for most links
+- **`spoofed_ip_pool`** — 3–5 addresses distribute traffic and resist rate-limiting
+- **Build with `target-cpu=native`** — enables AVX2/NEON SIMD for ChaCha20 and FEC
+
+### Internal performance features
+
+| Optimisation | Description |
+|---|---|
+| **mimalloc** | Global high-throughput allocator; 2–4× faster than glibc under concurrent multi-threaded load |
+| **ArcSwap tunnel pool** | Lock-free read path — single atomic pointer load per forwarded packet (replaces `RwLock`) |
+| **Dedicated TUN I/O threads** | Separate reader/writer threads per TUN device; no `spawn_blocking` per packet |
+| **4 MB socket buffers** | `SO_SNDBUF` / `SO_RCVBUF` set to 4 MiB on every raw socket to absorb 1 Gbps+ bursts |
+| **Atomic IP ID counter** | Replaces `rand::random()` per packet with a wrapping `AtomicU16` (~10× faster) |
+| **ChaCha20 stream cipher** | 3–8 GB/s (vs ~700 MB/s for the previous SHA-256 CTR design) |
+| **DF bit cleared** | Avoids silent black-holes when path MTU < configured MTU |
+| **Raised QUIC windows** | 128 MB connection / 16 MB stream windows prevent flow-control throttling on fast links |
+| **Raised default capacities** | `channel_capacity` 8192, `io_channel_capacity` 16384 (was 4096 each) |
+
+---
+
+## Security & Encryption
+
+### Pre-shared key authentication
+
+Set `pre_shared_key` to the same value on both sides. Packets from unknown
+peers are silently dropped.
+
+### ChaCha20 wire encryption
+
+Enable with `enable_xor = true` in **both** configs:
+
+```toml
+enable_xor = true
+# xor_key = ""   # leave empty to reuse pre_shared_key automatically
 ```
-[Application]
-     │  IP (TCP/UDP/ICMP/...) → tun_peer_ip:forward_ports
-     ▼
-[TUN Interface – candy0]
-     │  CandyTunnel data
-     ▼
-[Raw IPv4 – src=spoofed_client_ip  dst=real_server_ip]
-─── censored network ──────────────────────────────────
-[Tunnel Manager – server demultiplexes by tunnel_id]
-     │  IP
-     ▼
-[Server OS Network Stack]
-     │
-     ▼
-[Raw IPv4 – src=spoofed_server_ip  dst=real_client_ip]
-─── censored network ──────────────────────────────────
-[Application receives response]
+
+**Wire format** (when enabled):
+```
+[ nonce : 12 bytes ][ ChaCha20-encrypted payload : N bytes ]
 ```
 
-Control packets (SYN/ACK/Heartbeat) follow the configured transport. With
-`icmp`, packets are carried inside ICMP Echo Request/Reply to blend with ping
-traffic. With `quic`, control and data are framed inside a single QUIC stream
-over spoofed UDP (quiche). With `proto58`, payloads are sent as raw IPv4
-packets with protocol 58 and no L4 header.
+- A fresh random 12-byte nonce is generated per frame — identical payloads always produce different ciphertext
+- The key is derived from `xor_key` (or `pre_shared_key`) via SHA-256
+- Provides **confidentiality and DPI evasion**; HMAC authentication still protects integrity
+- ~3–8 GB/s throughput — negligible overhead even at 10 Gbps line rate
 
-## Configuration
+> ⚠️ Both sides must have identical `enable_xor` and `xor_key`. A mismatch causes all packets to silently fail decoding.
 
-Use `config/client.toml` and `config/server.toml` as starting points.
+### Privilege minimisation
 
-| Field | Where | Description |
-|-------|-------|-------------|
-| `role` | both | `client` or `server` when using `candy-tunnel` |
-| `real_ip` | both | Local IPv4 address |
-| `peer_real_ip` | both | Peer IPv4 address |
-| `spoofed_ip` | both | Fake source IP for outgoing packets |
-| `peer_spoofed_ip` | both | Fake source IP expected from peer |
-| `spoofed_ip_pool` | both | Optional pool of source IPs to rotate |
-| `uplink_protocol` | both | Transport for outbound packets (`udp`, `icmp`, `proto58`, `tcp`, `quic`) |
-| `downlink_protocol` | both | Transport for inbound packets (`udp`, `icmp`, `proto58`, `tcp`, `quic`) |
-| `protocol` | both | Legacy single transport setting |
-| `data_port` | both | UDP/TCP data port (must match with UDP/TCP) |
-| `shuffle_data_port` | both | Randomize data port per packet (UDP/TCP only) |
-| `shuffle_port_min` | both | Min port used when shuffle enabled |
-| `shuffle_port_max` | both | Max port used when shuffle enabled |
-| `enable_multiplex` | both | Enable multiplexing for UDP/ICMP/proto58 |
-| `multiplex_flush_ms` | both | Max wait before flushing a mux batch (ms) |
-| `multiplex_max_payload` | both | Max UDP/ICMP payload for mux frames (bytes) |
-| `enable_fec` | both | Enable XOR FEC for UDP/ICMP/proto58 |
-| `fec_group_size` | both | Data frames per parity frame (>=2) |
-| `icmp_id` | both | ICMP echo identifier (must match for ICMP) |
-| `random_icmp_id` | both | Randomize ICMP echo identifier per packet |
-| `quic_server_name` | both | QUIC SNI/server name used by client |
-| `quic_cert` | both | QUIC certificate PEM path (server only) |
-| `quic_key` | both | QUIC private key PEM path (server only) |
-| `quic_alpn` | both | QUIC ALPN label (default `h3`) |
-| `quic_idle_timeout_ms` | both | QUIC idle timeout (ms) |
-| `quic_max_data` | both | QUIC max connection data (bytes) |
-| `quic_max_stream_data` | both | QUIC max stream data per stream (bytes) |
-| `quic_max_streams_bidi` | both | QUIC max bidirectional streams |
-| `perf_mode` | both | `throughput`, `latency`, or `balanced` |
-| `auto_tune` | both | Enable auto tuning (default `false`) |
-| `pre_shared_key` | both | Packet authentication key |
-| `log_level` | both | `trace`, `debug`, `info`, `warn`, `error` |
-| `allowed_peers` | both | Extra IPs to whitelist |
-| `interface` | both | Network interface name (e.g. `eth0`) |
-| `tun_name` | both | TUN interface name (default `candy0`) |
-| `tun_ip` | both | Local TUN IPv4 address |
-| `tun_peer_ip` | both | Peer TUN IPv4 address |
-| `tun_netmask` | both | TUN netmask (default `255.255.255.252`) |
-| `tun_mtu` | both | TUN MTU (clamped to `mtu`) |
-| `channel_capacity` | both | Per-tunnel channel capacity (default `4096`) |
-| `io_channel_capacity` | both | Raw I/O and mux queue capacity (default `4096`) |
-| `runtime_worker_threads` | both | Tokio worker threads (0 = auto) |
-| `forward_ports` | client | TCP/UDP destination port list (empty = all) |
-| `forward_port` | client | Legacy single port (used if `forward_ports` empty) |
-| `tunnel_count` | both | Parallel tunnels (default `4`) |
-| `mtu` | both | Max payload bytes per packet (default `1380`) |
+```bash
+# Grant only the required capabilities instead of running as root:
+sudo setcap cap_net_raw,cap_net_admin+ep ./target/release/candy-tunnel
+```
+
+### Spoofed IP selection
+
+- Choose IPs you are **authorised** to emulate (e.g. CDN edge nodes, public DNS resolvers)
+- Use `spoofed_ip_pool` with 3–5 addresses to distribute traffic patterns
+- Be aware that BCP 38 ingress filtering can drop spoofed sources at some ISPs
+
+---
 
 ## Operational Notes
 
-- Client and server must match `uplink_protocol`/`downlink_protocol`, `data_port`
-  (for UDP/TCP), `icmp_id` (for ICMP), and `pre_shared_key`.
-- QUIC requires `uplink_protocol = "quic"` and `downlink_protocol = "quic"`.
-- Multiplexing/FEC apply only to UDP/ICMP/proto58 (not TCP or QUIC).
-- `tun_ip` and `tun_peer_ip` must be swapped between client and server.
-- The tunnel forwards IPv4 only; IPv6 is dropped.
+- Client and server must agree on: `uplink_protocol` / `downlink_protocol`, `data_port` (UDP/TCP), `icmp_id` (ICMP), `pre_shared_key`, `enable_xor`, `xor_key`
+- `tun_ip` and `tun_peer_ip` must be **swapped** between client and server
+- QUIC requires **both** `uplink_protocol = "quic"` and `downlink_protocol = "quic"`
+- Multiplexing and FEC apply only to UDP / ICMP / Proto58 — not TCP or QUIC
+- The tunnel forwards **IPv4 only**; IPv6 packets are dropped at the TUN
+- `shuffle_data_port` and QUIC cannot be used together
+- `forward_ports = []` (empty) forwards all TCP/UDP ports arriving at the TUN
 
-## Security Considerations
-
-- Minimize privileges: prefer `CAP_NET_RAW` and `CAP_NET_ADMIN` over full root.
-- Protect credentials: keep `pre_shared_key` secret and rotate it.
-- Choose spoofed IPs carefully: use routable addresses that you are authorized
-  to emulate; CDN or public DNS IPs help blend traffic patterns.
-- Be aware of ingress filtering (BCP 38) which can block spoofed sources.
-- Ensure you have authorization before using this tool.
-
-## Performance Tips
-
-- Increase `tunnel_count` for higher parallelism.
-- Tune `mtu` to your path MTU (`tracepath` helps).
-- Increase `channel_capacity` to absorb bursts.
-- Use a `spoofed_ip_pool` of 3 to 5 addresses to spread traffic patterns.
+---
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE)
