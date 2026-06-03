@@ -520,6 +520,13 @@ impl TunnelManager {
                             payload: enc,
                         }
                     }
+                    TunnelProtocol::Ipip => {
+                        OutPacket::Ipip {
+                            src_ip:  addr.local_spoof,
+                            dst_ip:  addr.peer_real,
+                            payload: enc,
+                        }
+                    }
                     TunnelProtocol::Tcp => {
                         let (seq, ack) = match self.0.tunnels.get(&pkt.tunnel_id) {
                             Some(tunnel) => {

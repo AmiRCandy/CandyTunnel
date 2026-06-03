@@ -30,11 +30,13 @@ peer_spoofed_ip = "1.2.3.4"
 # ─────────────────────────────────────────────────────────────────────────────
 
 # Transport protocol used for packets sent by this client.
-# Options: "udp", "icmp", "proto58", "tcp", "quic"
+# Options: "udp", "icmp", "proto58", "tcp", "quic", "ipip"
+#   ipip  – IP-in-IP (protocol 4). Wraps the payload in a bare IPv4 packet
+#           with no L4 header. Looks like a legitimate IPIP tunnel to DPI.
 uplink_protocol = "udp"
 
 # Transport protocol used for packets received by this client.
-# Options: "udp", "icmp", "proto58", "tcp", "quic"
+# Options: "udp", "icmp", "proto58", "tcp", "quic", "ipip"
 downlink_protocol = "udp"
 
 # UDP/TCP port for the data channel.  Must match server.

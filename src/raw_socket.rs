@@ -86,6 +86,13 @@ pub enum OutPacket {
         dst_ip:  Ipv4Addr,
         payload: Bytes,
     },
+    /// Send an IP-in-IP (protocol 4) packet.  The `payload` is placed
+    /// directly after the outer IPv4 header with no additional L4 header.
+    Ipip {
+        src_ip:  Ipv4Addr,
+        dst_ip:  Ipv4Addr,
+        payload: Bytes,
+    },
     /// Send a TCP packet carrying `payload` on the data channel.
     Tcp {
         src_ip:   Ipv4Addr,
@@ -302,6 +309,20 @@ impl RawReceiver {
                     })
                     .context("spawn tcp recv thread")?;
             }
+            TunnelProtocol::Ipip => {
+                // Protocol 4 = IP-in-IP
+                let ipip_fd = create_raw_recv_socket(libc::IPPROTO_IPIP as libc::c_int)?;
+                let tx2      = tx;
+                let allowed2 = allowed;
+                let mux_fec2 = mux_fec.clone();
+                let xor2     = xor;
+                std::thread::Builder::new()
+                    .name("raw-recv-ipip".into())
+                    .spawn(move || {
+                        ipip_recv_loop(ipip_fd, &allowed2, tx2, mux_fec2, xor2.as_ref());
+                    })
+                    .context("spawn ipip recv thread")?;
+            }
             TunnelProtocol::Quic => {
                 bail!("raw receiver does not support quic");
             }
@@ -419,6 +440,10 @@ fn send_out_packet(fd: RawFd, out: OutPacket) -> Result<()> {
             let raw = build_tcp_packet(src_ip, dst_ip, src_port, dst_port, seq, ack, flags, &payload);
             raw_sendto(fd, &raw, dst_ip)
         }
+        OutPacket::Ipip { src_ip, dst_ip, payload } => {
+            let raw = build_ipip_packet(src_ip, dst_ip, &payload);
+            raw_sendto(fd, &raw, dst_ip)
+        }
     }
 }
 
@@ -439,6 +464,9 @@ fn encrypt_out_packet(pkt: OutPacket, cipher: &XorCipher) -> OutPacket {
                 payload: cipher.encrypt(&payload) },
         OutPacket::Tcp { src_ip, dst_ip, src_port, dst_port, seq, ack, flags, payload } =>
             OutPacket::Tcp { src_ip, dst_ip, src_port, dst_port, seq, ack, flags,
+                payload: cipher.encrypt(&payload) },
+        OutPacket::Ipip { src_ip, dst_ip, payload } =>
+            OutPacket::Ipip { src_ip, dst_ip,
                 payload: cipher.encrypt(&payload) },
     }
 }
@@ -715,6 +743,70 @@ fn proto58_recv_loop(
     }
 }
 
+/// IP-in-IP (protocol 4) receive loop.
+///
+/// The kernel delivers the full outer IPv4 packet via the raw socket.  We
+/// skip the outer IP header and treat the remaining bytes as the CandyTunnel
+/// payload (possibly XOR-encrypted, possibly a mux frame).
+fn ipip_recv_loop(
+    fd:      RawFd,
+    allowed: &[Ipv4Addr],
+    tx:      mpsc::Sender<InPacket>,
+    mux_fec: MuxFecConfig,
+    xor:     Option<&XorCipher>,
+) {
+    let mut buf = vec![0u8; 65535];
+    let mut fec_state = if mux_fec.enable_fec { Some(FecDecoder::new()) } else { None };
+    loop {
+        let (n, src_ip) = match raw_recvfrom(fd, &mut buf) {
+            Ok(v)  => v,
+            Err(e) => { log::warn!("ipip recvfrom: {}", e); continue; }
+        };
+        let data = &buf[..n];
+
+        if !is_allowed(src_ip, allowed) {
+            log::trace!("ipip drop src_not_allowed={}", src_ip);
+            continue;
+        }
+
+        // Skip the outer IPv4 header (variable length).
+        let ihl = ((data[0] & 0x0f) as usize) * 4;
+        if data.len() <= ihl {
+            continue;
+        }
+        let raw_payload = bytes::Bytes::copy_from_slice(&data[ihl..]);
+
+        let payload = match xor {
+            Some(c) => match c.decrypt(raw_payload) {
+                Some(p) => p,
+                None => { log::trace!("ipip xor decrypt failed"); continue; }
+            },
+            None => raw_payload,
+        };
+
+        if mux_fec.is_enabled() {
+            match decode_payload(payload) {
+                Ok(frame) => match decode_packets_from_frame(frame, fec_state.as_mut()) {
+                    Ok(pkts) => {
+                        for pkt in pkts {
+                            let _ = tx.send_blocking(InPacket { src_ip, pkt });
+                        }
+                    }
+                    Err(e) => log::trace!("ipip mux decode: {}", e),
+                },
+                Err(e) => log::trace!("ipip mux frame: {}", e),
+            }
+        } else {
+            match CandyPacket::decode(payload) {
+                Ok(pkt) => {
+                    let _ = tx.send_blocking(InPacket { src_ip, pkt });
+                }
+                Err(e) => log::trace!("ipip decode: {}", e),
+            }
+        }
+    }
+}
+
 fn tcp_recv_loop(
     fd:        RawFd,
     port_filter: PortFilter,
@@ -877,6 +969,23 @@ pub fn build_proto58_packet(
 
     buf[IP_HDR_LEN..].copy_from_slice(payload);
     fill_ipv4_header(&mut buf, src_ip, dst_ip, IpNextHeaderProtocols::Icmpv6, ip_total);
+    buf
+}
+
+/// Build an IP-in-IP (protocol 4) packet.
+///
+/// The outer IPv4 header uses `src_ip` / `dst_ip` with `protocol = 4`.
+/// `payload` is placed directly after the outer header with no L4 header.
+pub fn build_ipip_packet(
+    src_ip:  Ipv4Addr,
+    dst_ip:  Ipv4Addr,
+    payload: &[u8],
+) -> Vec<u8> {
+    let ip_total = IP_HDR_LEN + payload.len();
+    let mut buf = vec![0u8; ip_total];
+    buf[IP_HDR_LEN..].copy_from_slice(payload);
+    // Protocol 4 = IP-in-IP (IANA assigned)
+    fill_ipv4_header(&mut buf, src_ip, dst_ip, IpNextHeaderProtocols::Ipv4, ip_total);
     buf
 }
 

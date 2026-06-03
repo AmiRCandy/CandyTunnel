@@ -24,6 +24,11 @@ pub enum TunnelProtocol {
     Proto58,
     Tcp,
     Quic,
+    /// IP-in-IP encapsulation (IPv4 protocol 4).
+    /// The CandyTunnel payload rides inside a bare IPv4 packet with
+    /// protocol = 4 and no additional L4 header.  Looks like a
+    /// legitimate IPIP tunnel to deep-packet inspection.
+    Ipip,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
