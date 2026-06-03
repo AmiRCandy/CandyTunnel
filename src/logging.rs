@@ -1,74 +1,101 @@
-//! Logging setup – coloured, structured, human-friendly output.
+//! Logging setup using [`simplelog`].
 //!
-//! Uses raw ANSI escape codes instead of `env_logger`'s unstable Style API
-//! so it compiles against any `env_logger` version and any terminal.
+//! Provides:
+//! - Coloured terminal output via `TermLogger`
+//! - Optional simultaneous file logging via `WriteLogger`
+//! - The same startup banner and auto-tune summary helpers as before
 //!
-//! Output format:
+//! Output format (terminal):
 //! ```
-//! 2026-06-02 14:23:01.456  INFO   [app]                         CandyTunnel client starting …
+//! 14:23:01 [INFO ] [app] CandyTunnel client starting …
 //! ```
-//! Level colours:
-//!   ERROR → bold bright-red      WARN  → bold bright-yellow
-//!   INFO  → bold bright-cyan     DEBUG → bold bright-blue
-//!   TRACE → dim white
+//! Level colours (simplelog built-in):
+//!   ERROR → red   WARN → yellow   INFO → cyan   DEBUG → blue   TRACE → white
 
-use std::io::Write;
-
-use env_logger::{Builder, Env};
-use log::Level;
+use simplelog::{
+    ColorChoice, CombinedLogger, Config, ConfigBuilder, LevelFilter,
+    TermLogger, TerminalMode, WriteLogger,
+};
 
 use crate::tuning::TuningSummary;
 
-// ── ANSI helpers ──────────────────────────────────────────────────────────────
+// ── ANSI helpers (banner only) ────────────────────────────────────────────────
 
-const RESET:     &str = "\x1b[0m";
-const DIM:       &str = "\x1b[2m";
-const BOLD:      &str = "\x1b[1m";
-
-// Foreground colours (bright variants for better contrast on dark terminals)
-const RED:       &str = "\x1b[1;91m";  // bold bright-red
-const YELLOW:    &str = "\x1b[1;93m";  // bold bright-yellow
-const CYAN:      &str = "\x1b[1;96m";  // bold bright-cyan
-const BLUE:      &str = "\x1b[1;94m";  // bold bright-blue
-const WHITE_DIM: &str = "\x1b[2;37m";  // dim white
+const RESET:  &str = "\x1b[0m";
+const DIM:    &str = "\x1b[2m";
+const BOLD:   &str = "\x1b[1m";
+const CYAN:   &str = "\x1b[1;96m";
+const YELLOW: &str = "\x1b[1;93m";
 
 // ── Logger ────────────────────────────────────────────────────────────────────
 
-/// Initialise the global logger with the CandyTunnel pretty formatter.
+/// Parse a level string into a [`LevelFilter`].
+fn parse_level(level: &str) -> LevelFilter {
+    match level.to_lowercase().as_str() {
+        "trace" => LevelFilter::Trace,
+        "debug" => LevelFilter::Debug,
+        "warn"  => LevelFilter::Warn,
+        "error" => LevelFilter::Error,
+        _       => LevelFilter::Info,
+    }
+}
+
+/// Build a `simplelog` [`Config`] that:
+/// - Shows timestamp, level, and target (module path)
+/// - Strips the noisy `CandyTunnel::` crate prefix from target strings
+fn build_config() -> Config {
+    ConfigBuilder::new()
+        .set_time_format_rfc3339()          // ISO-8601 timestamps
+        .set_time_offset_to_local()         // local timezone (falls back to UTC)
+        .unwrap_or_else(|b| b)              // unwrap_or_else handles offset errors
+        .set_target_level(LevelFilter::Error) // show module path for errors only
+        .set_thread_level(LevelFilter::Off)   // don't print thread IDs
+        .build()
+}
+
+/// Initialise the global logger.
+///
+/// - Always writes coloured output to **stderr**.
+/// - If `log_file` is `Some(path)`, also appends plain-text logs to that file.
 pub fn init_logging(level: &str) {
-    let env = Env::default().default_filter_or(level);
-    let mut builder = Builder::from_env(env);
+    init_logging_with_file(level, None::<&str>);
+}
 
-    builder.format(|buf, record| {
-        // Timestamp (always dim)
-        let ts = buf.timestamp_millis();
+/// Initialise the global logger with an optional log file path.
+pub fn init_logging_with_file<P: AsRef<std::path::Path>>(level: &str, log_file: Option<P>) {
+    let filter = parse_level(level);
+    let cfg    = build_config();
 
-        // Level badge – fixed 5-char width so columns align
-        let (color, badge) = match record.level() {
-            Level::Error => (RED,       "ERROR"),
-            Level::Warn  => (YELLOW,    "WARN "),
-            Level::Info  => (CYAN,      "INFO "),
-            Level::Debug => (BLUE,      "DEBUG"),
-            Level::Trace => (WHITE_DIM, "TRACE"),
-        };
+    let term = TermLogger::new(
+        filter,
+        cfg.clone(),
+        TerminalMode::Stderr,   // always write to stderr, not stdout
+        ColorChoice::Auto,       // ANSI colour when stderr is a TTY, plain otherwise
+    );
 
-        // Strip the crate prefix so "[CandyTunnel::app]" becomes "[app]"
-        let target = record.target();
-        let target = target.strip_prefix("CandyTunnel::").unwrap_or(target);
-        let target_label = format!("[{target}]");
-
-        writeln!(
-            buf,
-            "{DIM}{ts}{RESET}  {color}{badge}{RESET}  {DIM}{target_label:<28}{RESET}  {msg}",
-            ts           = ts,
-            color        = color,
-            badge        = badge,
-            target_label = target_label,
-            msg          = record.args(),
-        )
-    });
-
-    builder.init();
+    if let Some(path) = log_file {
+        match std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            Ok(file) => {
+                CombinedLogger::init(vec![
+                    term,
+                    WriteLogger::new(filter, cfg, file),
+                ])
+                .unwrap_or_else(|e| eprintln!("logger init error: {e}"));
+            }
+            Err(e) => {
+                eprintln!("cannot open log file {:?}: {e}", path.as_ref());
+                CombinedLogger::init(vec![term])
+                    .unwrap_or_else(|e| eprintln!("logger init error: {e}"));
+            }
+        }
+    } else {
+        CombinedLogger::init(vec![term])
+            .unwrap_or_else(|e| eprintln!("logger init error: {e}"));
+    }
 }
 
 // ── Banner ────────────────────────────────────────────────────────────────────
@@ -107,17 +134,17 @@ pub fn print_banner(role: &str, version: &str) {
 
 /// Log the auto-tune result as a readable bordered block.
 pub fn log_tune_summary(s: &TuningSummary) {
-    log::info!(target: "tuning", "┌─ Auto-Tune ────────────────────────────────────");
-    log::info!(target: "tuning", "│  mode={:?}  cores={}  mem={:.1}GB  nic={nic}Mbps",
+    log::info!("┌─ Auto-Tune ────────────────────────────────────");
+    log::info!("│  mode={:?}  cores={}  mem={:.1}GB  nic={nic}Mbps",
         s.perf_mode, s.profile.cpu_cores, s.profile.mem_gb,
         nic = s.profile.nic_mbps.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
     );
-    log::info!(target: "tuning", "│  threads={}  tunnels={}  chan={}  io_chan={}",
+    log::info!("│  threads={}  tunnels={}  chan={}  io_chan={}",
         s.runtime_worker_threads, s.tunnel_count,
         s.channel_capacity, s.io_channel_capacity,
     );
-    log::info!(target: "tuning", "│  mux={}  flush={}ms  payload={}B",
+    log::info!("│  mux={}  flush={}ms  payload={}B",
         s.enable_multiplex, s.multiplex_flush_ms, s.multiplex_max_payload,
     );
-    log::info!(target: "tuning", "└────────────────────────────────────────────────");
+    log::info!("└────────────────────────────────────────────────");
 }

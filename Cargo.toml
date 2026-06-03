@@ -48,7 +48,7 @@ thiserror = "1"
 
 # Logging
 log = "0.4"
-env_logger = "0.11"
+simplelog = { version = "0.12", features = ["color"] }
 
 # Packet building/parsing
 pnet = "0.35"
