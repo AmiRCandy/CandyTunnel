@@ -206,6 +206,11 @@ fn build_out_packet(
             flags: (TcpFlags::PSH | TcpFlags::ACK) as u8,
             payload,
         }),
+        TunnelProtocol::Ipip => Ok(OutPacket::Ipip {
+            src_ip: spoof_ip,
+            dst_ip: cfg.peer_real_ip,
+            payload,
+        }),
         TunnelProtocol::Quic => bail!("check mode does not support quic"),
     }
 }
