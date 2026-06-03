@@ -48,7 +48,7 @@ thiserror = "1"
 
 # Logging
 log = "0.4"
-simplelog = { version = "0.12", features = ["color"] }
+simplelog = { version = "0.12", features = ["termcolor", "local-offset"] }
 
 # Packet building/parsing
 pnet = "0.35"
