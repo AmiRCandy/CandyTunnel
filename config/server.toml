@@ -27,13 +27,14 @@ peer_spoofed_ip = "8.8.4.4"
 # ─────────────────────────────────────────────────────────────────────────────
 
 # Transport protocol used for packets sent by this server.
-# Options: "udp", "icmp", "proto58", "tcp", "quic", "ipip"
-#   ipip  – IP-in-IP (protocol 4). Wraps the payload in a bare IPv4 packet
-#           with no L4 header. Looks like a legitimate IPIP tunnel to DPI.
+# Options: "udp", "icmp", "proto58", "tcp", "quic", "ipip", "gre"
+#   ipip  – IP-in-IP (protocol 4). Bare IPv4 encapsulation, no L4 header.
+#   gre   – GRE (protocol 47, RFC 2784). Minimal 4-byte GRE header before
+#           the payload. Looks like a standard VPN/GRE tunnel to DPI.
 uplink_protocol = "udp"
 
 # Transport protocol used for packets received by this server.
-# Options: "udp", "icmp", "proto58", "tcp", "quic", "ipip"
+# Options: "udp", "icmp", "proto58", "tcp", "quic", "ipip", "gre"
 downlink_protocol = "udp"
 
 # UDP/TCP port for the data channel.  Must match client.

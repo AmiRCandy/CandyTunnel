@@ -43,6 +43,10 @@ const IP_HDR_LEN: usize = 20;
 const UDP_HDR_LEN: usize = 8;
 const TCP_HDR_LEN: usize = 20;
 const ICMP_ECHO_HDR_LEN: usize = 8;
+/// Minimal RFC 2784 GRE header: 2-byte flags/version (both zero) + 2-byte protocol type.
+const GRE_HDR_LEN: usize = 4;
+/// GRE protocol type – 0x0800 = IPv4 payload (used as a plausible inner type).
+const GRE_PROTO_IPV4: u16 = 0x0800;
 
 /// IP TTL for spoofed packets.
 const SPOOF_TTL: u8 = 64;
@@ -89,6 +93,14 @@ pub enum OutPacket {
     /// Send an IP-in-IP (protocol 4) packet.  The `payload` is placed
     /// directly after the outer IPv4 header with no additional L4 header.
     Ipip {
+        src_ip:  Ipv4Addr,
+        dst_ip:  Ipv4Addr,
+        payload: Bytes,
+    },
+    /// Send a GRE (protocol 47, RFC 2784) packet.
+    /// A minimal 4-byte GRE header (flags=0, proto=0x0800 IPv4) is inserted
+    /// between the outer IPv4 header and the CandyTunnel payload.
+    Gre {
         src_ip:  Ipv4Addr,
         dst_ip:  Ipv4Addr,
         payload: Bytes,
@@ -323,6 +335,21 @@ impl RawReceiver {
                     })
                     .context("spawn ipip recv thread")?;
             }
+            TunnelProtocol::Gre => {
+                // Protocol 47 = GRE
+                const IPPROTO_GRE: libc::c_int = 47;
+                let gre_fd   = create_raw_recv_socket(IPPROTO_GRE)?;
+                let tx2      = tx;
+                let allowed2 = allowed;
+                let mux_fec2 = mux_fec.clone();
+                let xor2     = xor;
+                std::thread::Builder::new()
+                    .name("raw-recv-gre".into())
+                    .spawn(move || {
+                        gre_recv_loop(gre_fd, &allowed2, tx2, mux_fec2, xor2.as_ref());
+                    })
+                    .context("spawn gre recv thread")?;
+            }
             TunnelProtocol::Quic => {
                 bail!("raw receiver does not support quic");
             }
@@ -444,6 +471,10 @@ fn send_out_packet(fd: RawFd, out: OutPacket) -> Result<()> {
             let raw = build_ipip_packet(src_ip, dst_ip, &payload);
             raw_sendto(fd, &raw, dst_ip)
         }
+        OutPacket::Gre { src_ip, dst_ip, payload } => {
+            let raw = build_gre_packet(src_ip, dst_ip, &payload);
+            raw_sendto(fd, &raw, dst_ip)
+        }
     }
 }
 
@@ -467,6 +498,9 @@ fn encrypt_out_packet(pkt: OutPacket, cipher: &XorCipher) -> OutPacket {
                 payload: cipher.encrypt(&payload) },
         OutPacket::Ipip { src_ip, dst_ip, payload } =>
             OutPacket::Ipip { src_ip, dst_ip,
+                payload: cipher.encrypt(&payload) },
+        OutPacket::Gre { src_ip, dst_ip, payload } =>
+            OutPacket::Gre { src_ip, dst_ip,
                 payload: cipher.encrypt(&payload) },
     }
 }
@@ -807,6 +841,74 @@ fn ipip_recv_loop(
     }
 }
 
+/// GRE (protocol 47) receive loop.
+///
+/// Skips the outer IPv4 header then the 4-byte minimal GRE header, then
+/// treats the remaining bytes as the CandyTunnel payload.
+fn gre_recv_loop(
+    fd:      RawFd,
+    allowed: &[Ipv4Addr],
+    tx:      mpsc::Sender<InPacket>,
+    mux_fec: MuxFecConfig,
+    xor:     Option<&XorCipher>,
+) {
+    let mut buf = vec![0u8; 65535];
+    let mut fec_state = if mux_fec.enable_fec { Some(FecDecoder::new()) } else { None };
+    loop {
+        let (n, src_ip) = match raw_recvfrom(fd, &mut buf) {
+            Ok(v)  => v,
+            Err(e) => { log::warn!("gre recvfrom: {}", e); continue; }
+        };
+        let data = &buf[..n];
+
+        if !is_allowed(src_ip, allowed) {
+            log::trace!("gre drop src_not_allowed={}", src_ip);
+            continue;
+        }
+
+        // Skip outer IPv4 header (variable length).
+        let ihl = ((data[0] & 0x0f) as usize) * 4;
+        // Require at least outer IP header + 4-byte GRE header.
+        if data.len() < ihl + GRE_HDR_LEN {
+            continue;
+        }
+
+        // Skip the 4-byte minimal GRE header.
+        let payload_start = ihl + GRE_HDR_LEN;
+        if data.len() <= payload_start {
+            continue;
+        }
+        let raw_payload = bytes::Bytes::copy_from_slice(&data[payload_start..]);
+
+        let payload = match xor {
+            Some(c) => match c.decrypt(raw_payload) {
+                Some(p) => p,
+                None => { log::trace!("gre xor decrypt failed"); continue; }
+            },
+            None => raw_payload,
+        };
+
+        if mux_fec.is_enabled() {
+            match decode_payload(payload) {
+                Ok(frame) => match decode_packets_from_frame(frame, fec_state.as_mut()) {
+                    Ok(pkts) => {
+                        for pkt in pkts {
+                            let _ = tx.send_blocking(InPacket { src_ip, pkt });
+                        }
+                    }
+                    Err(e) => log::trace!("gre mux decode: {}", e),
+                },
+                Err(e) => log::trace!("gre mux frame: {}", e),
+            }
+        } else {
+            match CandyPacket::decode(payload) {
+                Ok(pkt) => { let _ = tx.send_blocking(InPacket { src_ip, pkt }); }
+                Err(e)  => log::trace!("gre decode: {}", e),
+            }
+        }
+    }
+}
+
 fn tcp_recv_loop(
     fd:        RawFd,
     port_filter: PortFilter,
@@ -986,6 +1088,35 @@ pub fn build_ipip_packet(
     buf[IP_HDR_LEN..].copy_from_slice(payload);
     // Protocol 4 = IP-in-IP (IANA assigned)
     fill_ipv4_header(&mut buf, src_ip, dst_ip, IpNextHeaderProtocols::Ipv4, ip_total);
+    buf
+}
+
+/// Build a minimal GRE (protocol 47, RFC 2784) packet.
+///
+/// Wire layout:
+/// ```text
+/// [ Outer IPv4 header : 20 B  (proto = 47) ]
+/// [ GRE header        :  4 B  (flags=0, proto=0x0800) ]
+/// [ CandyTunnel payload      ]
+/// ```
+pub fn build_gre_packet(
+    src_ip:  Ipv4Addr,
+    dst_ip:  Ipv4Addr,
+    payload: &[u8],
+) -> Vec<u8> {
+    let ip_total = IP_HDR_LEN + GRE_HDR_LEN + payload.len();
+    let mut buf = vec![0u8; ip_total];
+
+    // GRE header at offset 20: flags/version = 0x0000, protocol = 0x0800
+    buf[IP_HDR_LEN]     = 0x00; // flags + version (no checksum, no key, no seq)
+    buf[IP_HDR_LEN + 1] = 0x00;
+    buf[IP_HDR_LEN + 2] = (GRE_PROTO_IPV4 >> 8) as u8;
+    buf[IP_HDR_LEN + 3] = (GRE_PROTO_IPV4 & 0xff) as u8;
+
+    buf[IP_HDR_LEN + GRE_HDR_LEN..].copy_from_slice(payload);
+
+    // Protocol 47 = GRE
+    fill_ipv4_header(&mut buf, src_ip, dst_ip, IpNextHeaderProtocols::Gre, ip_total);
     buf
 }
 

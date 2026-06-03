@@ -33,7 +33,7 @@ Both the client and server forge source IPs and exchange tunnel data inside spoo
 |---------|-------------|
 | **Mutual IP spoofing** | Both client and server forge source IPs — blends into legitimate traffic |
 | **Spoofed IP rotation** | Per-session pool of source IPs for stronger evasion |
-| **Multiple transports** | UDP · ICMP · Proto58 · TCP · QUIC · **IPIP** |
+| **Multiple transports** | UDP · ICMP · Proto58 · TCP · QUIC · IPIP · **GRE** |
 | **Multiplexing** | Batches multiple packets per wire frame — drastically reduces syscall overhead |
 | **XOR FEC** | Forward Error Correction recovers lost packets without retransmission |
 | **ChaCha20 encryption** | Optional per-frame stream-cipher obfuscation (3–8 GB/s, hardware-accelerated) |
@@ -90,8 +90,10 @@ to blend with regular ping traffic. With `quic`, everything rides a single
 QUIC stream over spoofed UDP (via *quiche*). With `proto58`, payloads are sent
 as bare IPv4 packets with protocol field 58 and no L4 header. With `ipip`,
 payloads are encapsulated using **IP-in-IP** (IPv4 protocol 4) — the outer
-header carries the spoofed source IP, and the inner payload is the CandyPacket;
-this makes the traffic appear as a standard RFC 2003 IPIP tunnel to middleboxes.
+header carries the spoofed source IP, and the inner payload is the CandyPacket.
+With `gre`, a minimal 4-byte **GRE header** (RFC 2784, flags=0, proto=0x0800)
+is prepended to the payload and the outer packet uses IPv4 protocol 47 —
+making the stream appear identical to a real GRE VPN to any DPI device.
 
 ---
 
@@ -206,7 +208,7 @@ Both `config/client.toml` and `config/server.toml` share the same schema.
 
 | Field | Side | Default | Description |
 |-------|------|---------|-------------|
-| `uplink_protocol` | both | `"udp"` | Transport for outbound packets: `udp` · `icmp` · `proto58` · `tcp` · `quic` · `ipip` |
+| `uplink_protocol` | both | `"udp"` | Transport for outbound packets: `udp` · `icmp` · `proto58` · `tcp` · `quic` · `ipip` · `gre` |
 | `downlink_protocol` | both | `"udp"` | Transport for inbound packets |
 | `data_port` | both | — | UDP/TCP destination port (must match both sides) |
 | `shuffle_data_port` | both | `false` | Randomise data port per packet (UDP/TCP only) |
@@ -238,6 +240,7 @@ Applies to UDP / ICMP / Proto58 only (not TCP or QUIC).
 | `proto58` | 58 | none | ✅ | Raw IPv6-neighbour-discovery camouflage |
 | `tcp` | 6 | TCP (20 B) | ❌ | Looks like HTTP/HTTPS traffic |
 | `ipip` | **4** | **none** | ✅ | RFC 2003 IP-in-IP — looks like a real tunnel |
+| `gre` | **47** | GRE (4 B) | ✅ | RFC 2784 — indistinguishable from real GRE/VPN |
 | `quic` | 17 | UDP+QUIC | ❌ | Full QUIC stream, TLS 1.3 |
 
 ### QUIC

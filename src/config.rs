@@ -29,6 +29,11 @@ pub enum TunnelProtocol {
     /// protocol = 4 and no additional L4 header.  Looks like a
     /// legitimate IPIP tunnel to deep-packet inspection.
     Ipip,
+    /// GRE encapsulation (IPv4 protocol 47, RFC 2784).
+    /// Adds a minimal 4-byte GRE header (flags=0, proto=0x6558 Transparent
+    /// Ethernet Bridging or 0x0800 IPv4) before the CandyTunnel payload.
+    /// Looks like a standard GRE/VPN session to middleboxes.
+    Gre,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

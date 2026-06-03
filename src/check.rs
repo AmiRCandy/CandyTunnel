@@ -211,6 +211,11 @@ fn build_out_packet(
             dst_ip: cfg.peer_real_ip,
             payload,
         }),
+        TunnelProtocol::Gre => Ok(OutPacket::Gre {
+            src_ip: spoof_ip,
+            dst_ip: cfg.peer_real_ip,
+            payload,
+        }),
         TunnelProtocol::Quic => bail!("check mode does not support quic"),
     }
 }

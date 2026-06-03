@@ -558,6 +558,13 @@ impl Encoder {
                     payload,
                 }
             }
+            crate::config::TunnelProtocol::Gre => {
+                OutPacket::Gre {
+                    src_ip: self.addr.local_spoof,
+                    dst_ip: self.addr.peer_real,
+                    payload,
+                }
+            }
             crate::config::TunnelProtocol::Tcp => {
                 return Err(anyhow!("mux/fec sender used with tcp"));
             }
