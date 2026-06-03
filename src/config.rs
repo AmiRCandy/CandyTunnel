@@ -16,6 +16,33 @@ use sha2::{Digest, Sha256};
 use crate::mux_fec::MuxFecConfig;
 use crate::xor::XorCipher;
 
+// ── DPI obfuscation settings ──────────────────────────────────────────────────
+
+/// All DPI bypass / obfuscation knobs bundled together.
+/// Pass into [`RawSender::spawn`] and [`RawReceiver::spawn`].
+#[derive(Debug, Clone)]
+pub struct DpiObfuscation {
+    /// Append 1–`max_pad` random bytes after every wire payload so packet
+    /// lengths vary and length histograms cannot fingerprint the tunnel.
+    pub packet_padding: bool,
+    /// Maximum random padding bytes appended per frame (1–255).
+    pub packet_padding_max: u8,
+
+    /// Randomise the IPv4 TTL field from a pool of values seen in the wild
+    /// (64, 128, 255) instead of always sending 64, which is a giveaway.
+    pub ttl_jitter: bool,
+
+    /// Prefix every TCP payload with a 5-byte fake TLS Application Data
+    /// record header (`\x17\x03\x03<len16>`) so the stream looks like
+    /// TLS to shallow DPI that only inspects the first few bytes.
+    pub fake_tls_header: bool,
+
+    /// Set a plausible DSCP value in the IPv4 ToS field (currently always 0,
+    /// which is unusual for VoIP/video that ISPs route preferentially).
+    /// When true, DSCP is randomly chosen from {0, 0x28 (AF11), 0x10 (CS1)}.
+    pub random_dscp: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TunnelProtocol {
@@ -203,6 +230,20 @@ pub struct Config {
     /// SHA-256).  Defaults to `pre_shared_key` when left empty so you only
     /// need to set one key in the config.
     pub xor_key: String,
+
+    // ── DPI obfuscation ───────────────────────────────────────────────────
+
+    /// Append random padding bytes to every wire frame to break length
+    /// fingerprinting.  Receiver strips the padding automatically.
+    pub packet_padding: bool,
+    /// Maximum padding bytes per frame (1–255, default 64).
+    pub packet_padding_max: u8,
+    /// Randomise the IPv4 TTL from realistic OS values {64, 128, 255}.
+    pub ttl_jitter: bool,
+    /// Prefix TCP payloads with a fake TLS Application Data record header.
+    pub fake_tls_header: bool,
+    /// Set a random plausible DSCP value in the IPv4 ToS field.
+    pub random_dscp: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -293,6 +334,18 @@ struct ConfigFile {
     enable_xor: bool,
     #[serde(default)]
     xor_key: String,
+
+    // DPI obfuscation
+    #[serde(default)]
+    packet_padding: bool,
+    #[serde(default = "default_packet_padding_max")]
+    packet_padding_max: u8,
+    #[serde(default)]
+    ttl_jitter: bool,
+    #[serde(default)]
+    fake_tls_header: bool,
+    #[serde(default)]
+    random_dscp: bool,
 }
 
 fn default_tunnel_count() -> usize { 4 }
@@ -329,6 +382,7 @@ fn default_runtime_worker_threads() -> usize { 0 }
 fn default_random_icmp_id() -> bool { false }
 fn default_log_level() -> String { "info".to_string() }
 fn default_enable_xor() -> bool { false }
+fn default_packet_padding_max() -> u8 { 64 }
 
 const SHUFFLE_PORT_MIN: u16 = 49152;
 const SHUFFLE_PORT_MAX: u16 = 65535;
@@ -399,6 +453,11 @@ impl Config {
             } else {
                 raw.xor_key
             },
+            packet_padding:     raw.packet_padding,
+            packet_padding_max: raw.packet_padding_max,
+            ttl_jitter:         raw.ttl_jitter,
+            fake_tls_header:    raw.fake_tls_header,
+            random_dscp:        raw.random_dscp,
         })
     }
 
@@ -524,6 +583,17 @@ impl Config {
             Some(XorCipher::new(&self.xor_key))
         } else {
             None
+        }
+    }
+
+    /// Return a [`DpiObfuscation`] snapshot of the current settings.
+    pub fn dpi_obfuscation(&self) -> DpiObfuscation {
+        DpiObfuscation {
+            packet_padding:     self.packet_padding,
+            packet_padding_max: self.packet_padding_max,
+            ttl_jitter:         self.ttl_jitter,
+            fake_tls_header:    self.fake_tls_header,
+            random_dscp:        self.random_dscp,
         }
     }
 }

@@ -256,6 +256,18 @@ Applies to UDP / ICMP / Proto58 only (not TCP or QUIC).
 | `quic_max_stream_data` | both | `16777216` | Per-stream flow-control window (16 MB) |
 | `quic_max_streams_bidi` | both | `256` | Max concurrent bidirectional streams |
 
+### DPI Bypass Obfuscation
+
+All four settings are independent — mix and match as needed. **Both sides must have the same settings.**
+
+| Field | Side | Default | Description |
+|-------|------|---------|-------------|
+| `packet_padding` | both | `false` | Append 1–`packet_padding_max` random bytes after every frame. Breaks packet-length fingerprinting. Receiver strips automatically. |
+| `packet_padding_max` | both | `64` | Upper bound on random padding (bytes, 1–255) |
+| `ttl_jitter` | both | `false` | Randomise IPv4 TTL from `{64, 128, 255}` — realistic OS values. Fixed TTL=64 is a raw-socket fingerprint. |
+| `fake_tls_header` | both | `false` | Prefix every **TCP** payload with a 5-byte fake TLS Application Data record (`\x17\x03\x03<len>`). Shallow DPI sees TLS. |
+| `random_dscp` | both | `false` | Set a random plausible DSCP value `{0x00, 0x28, 0x10}` in the IPv4 ToS field instead of always 0. |
+
 ### Encryption
 
 | Field | Side | Default | Description |

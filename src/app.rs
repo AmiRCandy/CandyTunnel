@@ -127,8 +127,10 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
     );
 
     let xor_cipher = cfg.xor_cipher();
-    log::debug!("client xor_encryption={}", xor_cipher.is_some());
-    let sender = RawSender::spawn(cfg.io_channel_capacity, xor_cipher.clone())?;
+    let dpi = cfg.dpi_obfuscation();
+    log::debug!("client xor_encryption={} dpi_padding={} ttl_jitter={} fake_tls={} dscp={}",
+        xor_cipher.is_some(), dpi.packet_padding, dpi.ttl_jitter, dpi.fake_tls_header, dpi.random_dscp);
+    let sender = RawSender::spawn(cfg.io_channel_capacity, xor_cipher.clone(), dpi.clone())?;
 
     let mut allowed = cfg.allowed_peers.clone();
     allowed.push(cfg.peer_real_ip);
@@ -148,6 +150,7 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
             cfg.mux_fec_config(),
             cfg.io_channel_capacity,
             xor_cipher,
+            dpi,
         )?;
         let peer_addr = PeerAddr {
             local_spoof: cfg.pick_spoofed_ip(),
@@ -261,8 +264,10 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
     );
 
     let xor_cipher = cfg.xor_cipher();
-    log::debug!("server xor_encryption={}", xor_cipher.is_some());
-    let sender = RawSender::spawn(cfg.io_channel_capacity, xor_cipher.clone())?;
+    let dpi = cfg.dpi_obfuscation();
+    log::debug!("server xor_encryption={} dpi_padding={} ttl_jitter={} fake_tls={} dscp={}",
+        xor_cipher.is_some(), dpi.packet_padding, dpi.ttl_jitter, dpi.fake_tls_header, dpi.random_dscp);
+    let sender = RawSender::spawn(cfg.io_channel_capacity, xor_cipher.clone(), dpi.clone())?;
 
     let mut allowed = if allow_any { Vec::new() } else { cfg.allowed_peers.clone() };
     if !allow_any {
@@ -284,6 +289,7 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
             cfg.mux_fec_config(),
             cfg.io_channel_capacity,
             xor_cipher,
+            dpi,
         )?;
         let peer_addr = PeerAddr {
             local_spoof: cfg.pick_spoofed_ip(),

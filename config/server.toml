@@ -85,6 +85,28 @@ quic_max_streams_bidi = 256
 pre_shared_key = "change-this-to-a-random-secret-key-at-least-32-chars"
 
 # ─────────────────────────────────────────────────────────────────────────────
+# DPI Bypass Obfuscation
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Append 1..packet_padding_max random bytes after every wire frame so packet
+# length histograms cannot fingerprint the tunnel. Receiver strips automatically.
+packet_padding = false
+# Maximum padding bytes per frame (1–255).
+packet_padding_max = 64
+
+# Randomise the IPv4 TTL from a pool of realistic OS values {64, 128, 255}
+# instead of always sending 64, which is a fingerprint of non-OS raw sockets.
+ttl_jitter = false
+
+# Prefix every TCP payload with a 5-byte fake TLS Application Data record
+# header (\x17\x03\x03<len>). Shallow DPI sees TLS traffic. TCP only.
+fake_tls_header = false
+
+# Set a random plausible DSCP value in the IPv4 ToS field {0x00, 0x28, 0x10}
+# instead of always 0, which stands out on QoS-aware inspection systems.
+random_dscp = false
+
+# ─────────────────────────────────────────────────────────────────────────────
 # XOR Stream-Cipher Obfuscation
 # ─────────────────────────────────────────────────────────────────────────────
 

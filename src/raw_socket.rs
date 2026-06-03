@@ -32,7 +32,7 @@ use pnet_packet::udp::MutableUdpPacket;
 use pnet_packet::Packet;
 use async_channel as mpsc;
 
-use crate::config::TunnelProtocol;
+use crate::config::{DpiObfuscation, TunnelProtocol};
 use crate::packet::CandyPacket;
 use crate::mux_fec::{decode_packets_from_frame, decode_payload, FecDecoder, MuxFecConfig};
 use crate::xor::XorCipher;
@@ -48,8 +48,19 @@ const GRE_HDR_LEN: usize = 4;
 /// GRE protocol type – 0x0800 = IPv4 payload (used as a plausible inner type).
 const GRE_PROTO_IPV4: u16 = 0x0800;
 
-/// IP TTL for spoofed packets.
+/// Default TTL when TTL jitter is disabled.
 const SPOOF_TTL: u8 = 64;
+/// Realistic OS TTL pool: Linux=64, Windows=128, Cisco/BSD=255.
+const TTL_POOL: [u8; 3] = [64, 128, 255];
+/// Fake TLS Application Data record header: type=0x17, version=TLS1.2, len follows.
+const TLS_RECORD_TYPE: u8 = 0x17;
+const TLS_VERSION: [u8; 2] = [0x03, 0x03];
+/// DSCP value pool: 0=default, 0x28=AF11 (assured forwarding), 0x10=CS1.
+const DSCP_POOL: [u8; 3] = [0x00, 0x28, 0x10];
+/// Magic byte that marks a padding-suffixed frame on the wire.
+/// The last byte of a padded payload is the pad length (1–255).
+/// This is stripped by the receiver before decoding.
+const PAD_MARKER_SHIFT: u8 = 0; // pad_len stored as the last byte
 
 /// Fast wrapping counter for IPv4 identification field.
 /// Avoids calling `rand::random()` on every outgoing packet.
@@ -184,26 +195,35 @@ pub struct RawSender {
 impl RawSender {
     /// Spawn the background sender thread and return a `RawSender` handle.
     ///
-    /// When `xor` is `Some`, every outgoing packet payload is XOR-encrypted
-    /// before transmission.
-    pub fn spawn(capacity: usize, xor: Option<XorCipher>) -> Result<Self> {
-        log::debug!("raw sender spawn capacity={} xor={}", capacity.max(1), xor.is_some());
+    /// When `xor` is `Some`, every outgoing packet payload is XOR-encrypted.
+    /// `dpi` controls optional DPI obfuscation (padding, TTL jitter, etc.).
+    pub fn spawn(capacity: usize, xor: Option<XorCipher>, dpi: DpiObfuscation) -> Result<Self> {
+        log::debug!(
+            "raw sender spawn capacity={} xor={} padding={} ttl_jitter={} fake_tls={} dscp={}",
+            capacity.max(1), xor.is_some(),
+            dpi.packet_padding, dpi.ttl_jitter, dpi.fake_tls_header, dpi.random_dscp,
+        );
         let fd = create_raw_send_socket()?;
         let cap = capacity.max(1);
         let (tx, rx): (mpsc::Sender<OutPacket>, mpsc::Receiver<OutPacket>) = mpsc::bounded(cap);
 
-        // Dedicated blocking sender thread. This avoids expensive per-packet
-        // spawn_blocking scheduling overhead under high packet rates.
         std::thread::Builder::new()
             .name("raw-send".into())
             .spawn(move || {
                 while let Ok(out) = rx.recv_blocking() {
-                    // Optionally encrypt the payload before building the wire packet.
+                    // 1. Optionally apply fake TLS header (TCP only, before XOR).
+                    let out = if dpi.fake_tls_header { apply_fake_tls(out) } else { out };
+                    // 2. Optionally append random padding (before XOR so padding is encrypted).
+                    let out = if dpi.packet_padding {
+                        apply_padding(out, dpi.packet_padding_max)
+                    } else { out };
+                    // 3. Optionally XOR-encrypt.
                     let out = match &xor {
                         Some(cipher) => encrypt_out_packet(out, cipher),
                         None => out,
                     };
-                    if let Err(e) = send_out_packet(fd, out) {
+                    // 4. Build and send the wire packet (TTL jitter + DSCP applied inside).
+                    if let Err(e) = send_out_packet(fd, out, &dpi) {
                         log::warn!("raw-send error: {}", e);
                     }
                 }
@@ -247,17 +267,22 @@ impl RawReceiver {
         mux_fec:     MuxFecConfig,
         capacity:    usize,
         xor:         Option<XorCipher>,
+        dpi:         DpiObfuscation,
     ) -> Result<Self> {
         log::debug!(
-            "raw receiver spawn proto={:?} allow_any_icmp_id={} allowed_peers={} mux_fec={} xor={}",
+            "raw receiver spawn proto={:?} allow_any_icmp_id={} allowed_peers={} mux_fec={} xor={} padding={}",
             protocol,
             allow_any_icmp_id,
             allowed.len(),
             mux_fec.is_enabled(),
             xor.is_some(),
+            dpi.packet_padding,
         );
         let cap = capacity.max(1);
         let (tx, rx): (mpsc::Sender<InPacket>, mpsc::Receiver<InPacket>) = mpsc::bounded(cap);
+
+        let padding = dpi.packet_padding;
+        let fake_tls = dpi.fake_tls_header;
 
         match protocol {
             TunnelProtocol::Udp => {
@@ -270,7 +295,7 @@ impl RawReceiver {
                 std::thread::Builder::new()
                     .name("raw-recv-udp".into())
                     .spawn(move || {
-                        udp_recv_loop(udp_fd, port_filter2, &allowed2, tx2, mux_fec2, xor2.as_ref());
+                        udp_recv_loop(udp_fd, port_filter2, &allowed2, tx2, mux_fec2, xor2.as_ref(), padding);
                     })
                     .context("spawn udp recv thread")?;
             }
@@ -284,13 +309,8 @@ impl RawReceiver {
                     .name("raw-recv-icmp".into())
                     .spawn(move || {
                         icmp_recv_loop(
-                            icmp_fd,
-                            icmp_id,
-                            allow_any_icmp_id,
-                            &allowed2,
-                            tx2,
-                            mux_fec2,
-                            xor2.as_ref(),
+                            icmp_fd, icmp_id, allow_any_icmp_id,
+                            &allowed2, tx2, mux_fec2, xor2.as_ref(), padding,
                         );
                     })
                     .context("spawn icmp recv thread")?;
@@ -304,7 +324,7 @@ impl RawReceiver {
                 std::thread::Builder::new()
                     .name("raw-recv-proto58".into())
                     .spawn(move || {
-                        proto58_recv_loop(proto_fd, &allowed2, tx2, mux_fec2, xor2.as_ref());
+                        proto58_recv_loop(proto_fd, &allowed2, tx2, mux_fec2, xor2.as_ref(), padding);
                     })
                     .context("spawn proto58 recv thread")?;
             }
@@ -317,12 +337,11 @@ impl RawReceiver {
                 std::thread::Builder::new()
                     .name("raw-recv-tcp".into())
                     .spawn(move || {
-                        tcp_recv_loop(tcp_fd, port_filter2, &allowed2, tx2, xor2.as_ref());
+                        tcp_recv_loop(tcp_fd, port_filter2, &allowed2, tx2, xor2.as_ref(), padding, fake_tls);
                     })
                     .context("spawn tcp recv thread")?;
             }
             TunnelProtocol::Ipip => {
-                // Protocol 4 = IP-in-IP
                 let ipip_fd = create_raw_recv_socket(libc::IPPROTO_IPIP as libc::c_int)?;
                 let tx2      = tx;
                 let allowed2 = allowed;
@@ -331,12 +350,11 @@ impl RawReceiver {
                 std::thread::Builder::new()
                     .name("raw-recv-ipip".into())
                     .spawn(move || {
-                        ipip_recv_loop(ipip_fd, &allowed2, tx2, mux_fec2, xor2.as_ref());
+                        ipip_recv_loop(ipip_fd, &allowed2, tx2, mux_fec2, xor2.as_ref(), padding);
                     })
                     .context("spawn ipip recv thread")?;
             }
             TunnelProtocol::Gre => {
-                // Protocol 47 = GRE
                 const IPPROTO_GRE: libc::c_int = 47;
                 let gre_fd   = create_raw_recv_socket(IPPROTO_GRE)?;
                 let tx2      = tx;
@@ -346,7 +364,7 @@ impl RawReceiver {
                 std::thread::Builder::new()
                     .name("raw-recv-gre".into())
                     .spawn(move || {
-                        gre_recv_loop(gre_fd, &allowed2, tx2, mux_fec2, xor2.as_ref());
+                        gre_recv_loop(gre_fd, &allowed2, tx2, mux_fec2, xor2.as_ref(), padding);
                     })
                     .context("spawn gre recv thread")?;
             }
@@ -445,36 +463,154 @@ fn create_raw_recv_socket(proto: libc::c_int) -> Result<RawFd> {
 
 // ── Packet transmission ───────────────────────────────────────────────────────
 
-fn send_out_packet(fd: RawFd, out: OutPacket) -> Result<()> {
+fn send_out_packet(fd: RawFd, out: OutPacket, dpi: &DpiObfuscation) -> Result<()> {
     match out {
         OutPacket::Udp { src_ip, dst_ip, src_port, dst_port, payload } => {
-            let raw = build_udp_packet(src_ip, dst_ip, src_port, dst_port, &payload);
+            let mut raw = build_udp_packet(src_ip, dst_ip, src_port, dst_port, &payload);
+            patch_ip_header(&mut raw, dpi);
             raw_sendto(fd, &raw, dst_ip)
         }
         OutPacket::Icmp { src_ip, dst_ip, id, seq, payload } => {
-            let raw = build_icmp_echo(src_ip, dst_ip, id, seq, &payload, false);
+            let mut raw = build_icmp_echo(src_ip, dst_ip, id, seq, &payload, false);
+            patch_ip_header(&mut raw, dpi);
             raw_sendto(fd, &raw, dst_ip)
         }
         OutPacket::IcmpReply { src_ip, dst_ip, id, seq, payload } => {
-            let raw = build_icmp_echo(src_ip, dst_ip, id, seq, &payload, true);
+            let mut raw = build_icmp_echo(src_ip, dst_ip, id, seq, &payload, true);
+            patch_ip_header(&mut raw, dpi);
             raw_sendto(fd, &raw, dst_ip)
         }
         OutPacket::Proto58 { src_ip, dst_ip, payload } => {
-            let raw = build_proto58_packet(src_ip, dst_ip, &payload);
+            let mut raw = build_proto58_packet(src_ip, dst_ip, &payload);
+            patch_ip_header(&mut raw, dpi);
             raw_sendto(fd, &raw, dst_ip)
         }
         OutPacket::Tcp { src_ip, dst_ip, src_port, dst_port, seq, ack, flags, payload } => {
-            let raw = build_tcp_packet(src_ip, dst_ip, src_port, dst_port, seq, ack, flags, &payload);
+            let mut raw = build_tcp_packet(src_ip, dst_ip, src_port, dst_port, seq, ack, flags, &payload);
+            patch_ip_header(&mut raw, dpi);
             raw_sendto(fd, &raw, dst_ip)
         }
         OutPacket::Ipip { src_ip, dst_ip, payload } => {
-            let raw = build_ipip_packet(src_ip, dst_ip, &payload);
+            let mut raw = build_ipip_packet(src_ip, dst_ip, &payload);
+            patch_ip_header(&mut raw, dpi);
             raw_sendto(fd, &raw, dst_ip)
         }
         OutPacket::Gre { src_ip, dst_ip, payload } => {
-            let raw = build_gre_packet(src_ip, dst_ip, &payload);
+            let mut raw = build_gre_packet(src_ip, dst_ip, &payload);
+            patch_ip_header(&mut raw, dpi);
             raw_sendto(fd, &raw, dst_ip)
         }
+    }
+}
+
+// ── DPI obfuscation helpers ──────────────────────────────────────────────────────
+
+/// Patch TTL and DSCP in an already-built wire packet (bytes 8 and 1).
+/// Also recomputes the IPv4 checksum.
+fn patch_ip_header(raw: &mut [u8], dpi: &DpiObfuscation) {
+    if raw.len() < IP_HDR_LEN { return; }
+
+    if dpi.ttl_jitter {
+        // Pick a random TTL from the realistic OS pool.
+        let idx = (rand::random::<u8>() as usize) % TTL_POOL.len();
+        raw[8] = TTL_POOL[idx];
+    }
+    if dpi.random_dscp {
+        // Byte 1 of IPv4 header = DSCP(6 bits) | ECN(2 bits).
+        // Preserve ECN (lower 2 bits), replace DSCP.
+        let ecn = raw[1] & 0x03;
+        let idx = (rand::random::<u8>() as usize) % DSCP_POOL.len();
+        raw[1] = (DSCP_POOL[idx] & 0xfc) | ecn;
+    }
+    // Recompute checksum if any field changed.
+    if dpi.ttl_jitter || dpi.random_dscp {
+        // Zero checksum field then recompute.
+        raw[10] = 0;
+        raw[11] = 0;
+        let cksum = ipv4_checksum_raw(&raw[..IP_HDR_LEN]);
+        raw[10] = (cksum >> 8) as u8;
+        raw[11] = (cksum & 0xff) as u8;
+    }
+}
+
+/// Pure-Rust IPv4 header checksum (RFC 1071) – avoids re-parsing with pnet.
+fn ipv4_checksum_raw(hdr: &[u8]) -> u16 {
+    let mut sum: u32 = 0;
+    let mut i = 0;
+    while i + 1 < hdr.len() {
+        sum += u16::from_be_bytes([hdr[i], hdr[i + 1]]) as u32;
+        i += 2;
+    }
+    if i < hdr.len() { sum += (hdr[i] as u32) << 8; }
+    while sum >> 16 != 0 { sum = (sum & 0xffff) + (sum >> 16); }
+    !(sum as u16)
+}
+
+/// Append `1..=max_pad` random bytes and store the count in the final byte.
+/// Format: `[ original payload ][ random_bytes... ][ pad_len : 1 byte ]`
+/// The receiver reads the last byte as `pad_len` and strips `pad_len + 1` bytes.
+fn apply_padding(pkt: OutPacket, max_pad: u8) -> OutPacket {
+    let max = max_pad.max(1);
+    let pad_len = 1u8.max(rand::random::<u8>() % max + 1);
+    let add_pad = |payload: Bytes| -> Bytes {
+        let mut buf = bytes::BytesMut::with_capacity(payload.len() + pad_len as usize + 1);
+        buf.extend_from_slice(&payload);
+        for _ in 0..pad_len {
+            buf.extend_from_slice(&[rand::random::<u8>()]);
+        }
+        buf.extend_from_slice(&[pad_len]); // length marker
+        buf.freeze()
+    };
+    match pkt {
+        OutPacket::Udp   { src_ip, dst_ip, src_port, dst_port, payload } =>
+            OutPacket::Udp { src_ip, dst_ip, src_port, dst_port, payload: add_pad(payload) },
+        OutPacket::Icmp  { src_ip, dst_ip, id, seq, payload } =>
+            OutPacket::Icmp { src_ip, dst_ip, id, seq, payload: add_pad(payload) },
+        OutPacket::IcmpReply { src_ip, dst_ip, id, seq, payload } =>
+            OutPacket::IcmpReply { src_ip, dst_ip, id, seq, payload: add_pad(payload) },
+        OutPacket::Proto58 { src_ip, dst_ip, payload } =>
+            OutPacket::Proto58 { src_ip, dst_ip, payload: add_pad(payload) },
+        OutPacket::Tcp   { src_ip, dst_ip, src_port, dst_port, seq, ack, flags, payload } =>
+            OutPacket::Tcp { src_ip, dst_ip, src_port, dst_port, seq, ack, flags,
+                             payload: add_pad(payload) },
+        OutPacket::Ipip  { src_ip, dst_ip, payload } =>
+            OutPacket::Ipip { src_ip, dst_ip, payload: add_pad(payload) },
+        OutPacket::Gre   { src_ip, dst_ip, payload } =>
+            OutPacket::Gre { src_ip, dst_ip, payload: add_pad(payload) },
+    }
+}
+
+/// Strip padding added by [`apply_padding`] from a received payload.
+/// Returns `None` if the payload is too short to contain a valid pad marker.
+pub fn strip_padding(mut payload: Bytes) -> Option<Bytes> {
+    if payload.is_empty() { return Some(payload); }
+    let pad_len = *payload.last()? as usize;
+    let total_strip = pad_len + 1; // random bytes + length marker
+    if payload.len() <= total_strip { return None; }
+    let new_len = payload.len() - total_strip;
+    payload.truncate(new_len);
+    Some(payload)
+}
+
+/// Prepend a fake TLS Application Data record header to TCP payloads.
+/// DPI that only checks the first 5 bytes of TCP data sees a valid TLS record.
+/// Only applied to TCP; other protocols are returned unchanged.
+fn apply_fake_tls(pkt: OutPacket) -> OutPacket {
+    let wrap = |payload: Bytes| -> Bytes {
+        // TLS record: type(1) + version(2) + length(2) + data
+        let inner_len = payload.len() as u16;
+        let mut buf = bytes::BytesMut::with_capacity(5 + payload.len());
+        buf.extend_from_slice(&[TLS_RECORD_TYPE]);
+        buf.extend_from_slice(&TLS_VERSION);
+        buf.extend_from_slice(&inner_len.to_be_bytes());
+        buf.extend_from_slice(&payload);
+        buf.freeze()
+    };
+    match pkt {
+        OutPacket::Tcp { src_ip, dst_ip, src_port, dst_port, seq, ack, flags, payload } =>
+            OutPacket::Tcp { src_ip, dst_ip, src_port, dst_port, seq, ack, flags,
+                             payload: wrap(payload) },
+        other => other, // only TCP gets the fake TLS header
     }
 }
 
@@ -536,6 +672,7 @@ fn udp_recv_loop(
     tx:        mpsc::Sender<InPacket>,
     mux_fec:   MuxFecConfig,
     xor:       Option<&XorCipher>,
+    padding:   bool,
 ) {
     let mut buf = vec![0u8; 65535];
     let mut fec_state = if mux_fec.enable_fec { Some(FecDecoder::new()) } else { None };
@@ -578,6 +715,9 @@ fn udp_recv_loop(
             },
             None => raw_payload,
         };
+        let payload = if padding {
+            match strip_padding(payload) { Some(p) => p, None => { log::trace!("udp pad strip failed"); continue; } }
+        } else { payload };
         if mux_fec.is_enabled() {
             match decode_payload(payload) {
                 Ok(frame) => match decode_packets_from_frame(frame, fec_state.as_mut()) {
@@ -592,9 +732,7 @@ fn udp_recv_loop(
             }
         } else {
             match CandyPacket::decode(payload) {
-                Ok(pkt) => {
-                    let _ = tx.send_blocking(InPacket { src_ip, pkt });
-                }
+                Ok(pkt) => { let _ = tx.send_blocking(InPacket { src_ip, pkt }); }
                 Err(e) => log::trace!("udp decode: {}", e),
             }
         }
@@ -654,6 +792,7 @@ fn icmp_recv_loop(
     tx:      mpsc::Sender<InPacket>,
     mux_fec: MuxFecConfig,
     xor:     Option<&XorCipher>,
+    padding: bool,
 ) {
     let mut buf = vec![0u8; 65535];
     let mut fec_state = if mux_fec.enable_fec { Some(FecDecoder::new()) } else { None };
@@ -697,13 +836,14 @@ fn icmp_recv_loop(
             },
             None => raw_payload,
         };
+        let payload = if padding {
+            match strip_padding(payload) { Some(p) => p, None => { log::trace!("icmp pad strip failed"); continue; } }
+        } else { payload };
         if mux_fec.is_enabled() {
             match decode_payload(payload) {
                 Ok(frame) => match decode_packets_from_frame(frame, fec_state.as_mut()) {
                     Ok(pkts) => {
-                        for pkt in pkts {
-                            let _ = tx.send_blocking(InPacket { src_ip, pkt });
-                        }
+                        for pkt in pkts { let _ = tx.send_blocking(InPacket { src_ip, pkt }); }
                     }
                     Err(e) => log::trace!("icmp mux decode: {}", e),
                 },
@@ -711,9 +851,7 @@ fn icmp_recv_loop(
             }
         } else {
             match CandyPacket::decode(payload) {
-                Ok(pkt) => {
-                    let _ = tx.send_blocking(InPacket { src_ip, pkt });
-                }
+                Ok(pkt) => { let _ = tx.send_blocking(InPacket { src_ip, pkt }); }
                 Err(e) => log::trace!("icmp decode: {}", e),
             }
         }
@@ -726,6 +864,7 @@ fn proto58_recv_loop(
     tx:      mpsc::Sender<InPacket>,
     mux_fec: MuxFecConfig,
     xor:     Option<&XorCipher>,
+    padding: bool,
 ) {
     let mut buf = vec![0u8; 65535];
     let mut fec_state = if mux_fec.enable_fec { Some(FecDecoder::new()) } else { None };
@@ -753,14 +892,14 @@ fn proto58_recv_loop(
             },
             None => raw_payload,
         };
-
+        let payload = if padding {
+            match strip_padding(payload) { Some(p) => p, None => { log::trace!("proto58 pad strip failed"); continue; } }
+        } else { payload };
         if mux_fec.is_enabled() {
             match decode_payload(payload) {
                 Ok(frame) => match decode_packets_from_frame(frame, fec_state.as_mut()) {
                     Ok(pkts) => {
-                        for pkt in pkts {
-                            let _ = tx.send_blocking(InPacket { src_ip, pkt });
-                        }
+                        for pkt in pkts { let _ = tx.send_blocking(InPacket { src_ip, pkt }); }
                     }
                     Err(e) => log::trace!("proto58 mux decode: {}", e),
                 },
@@ -768,9 +907,7 @@ fn proto58_recv_loop(
             }
         } else {
             match CandyPacket::decode(payload) {
-                Ok(pkt) => {
-                    let _ = tx.send_blocking(InPacket { src_ip, pkt });
-                }
+                Ok(pkt) => { let _ = tx.send_blocking(InPacket { src_ip, pkt }); }
                 Err(e) => log::trace!("proto58 decode: {}", e),
             }
         }
@@ -788,6 +925,7 @@ fn ipip_recv_loop(
     tx:      mpsc::Sender<InPacket>,
     mux_fec: MuxFecConfig,
     xor:     Option<&XorCipher>,
+    padding: bool,
 ) {
     let mut buf = vec![0u8; 65535];
     let mut fec_state = if mux_fec.enable_fec { Some(FecDecoder::new()) } else { None };
@@ -809,7 +947,6 @@ fn ipip_recv_loop(
             continue;
         }
         let raw_payload = bytes::Bytes::copy_from_slice(&data[ihl..]);
-
         let payload = match xor {
             Some(c) => match c.decrypt(raw_payload) {
                 Some(p) => p,
@@ -817,14 +954,14 @@ fn ipip_recv_loop(
             },
             None => raw_payload,
         };
-
+        let payload = if padding {
+            match strip_padding(payload) { Some(p) => p, None => { log::trace!("ipip pad strip failed"); continue; } }
+        } else { payload };
         if mux_fec.is_enabled() {
             match decode_payload(payload) {
                 Ok(frame) => match decode_packets_from_frame(frame, fec_state.as_mut()) {
                     Ok(pkts) => {
-                        for pkt in pkts {
-                            let _ = tx.send_blocking(InPacket { src_ip, pkt });
-                        }
+                        for pkt in pkts { let _ = tx.send_blocking(InPacket { src_ip, pkt }); }
                     }
                     Err(e) => log::trace!("ipip mux decode: {}", e),
                 },
@@ -832,9 +969,7 @@ fn ipip_recv_loop(
             }
         } else {
             match CandyPacket::decode(payload) {
-                Ok(pkt) => {
-                    let _ = tx.send_blocking(InPacket { src_ip, pkt });
-                }
+                Ok(pkt) => { let _ = tx.send_blocking(InPacket { src_ip, pkt }); }
                 Err(e) => log::trace!("ipip decode: {}", e),
             }
         }
@@ -851,6 +986,7 @@ fn gre_recv_loop(
     tx:      mpsc::Sender<InPacket>,
     mux_fec: MuxFecConfig,
     xor:     Option<&XorCipher>,
+    padding: bool,
 ) {
     let mut buf = vec![0u8; 65535];
     let mut fec_state = if mux_fec.enable_fec { Some(FecDecoder::new()) } else { None };
@@ -879,7 +1015,6 @@ fn gre_recv_loop(
             continue;
         }
         let raw_payload = bytes::Bytes::copy_from_slice(&data[payload_start..]);
-
         let payload = match xor {
             Some(c) => match c.decrypt(raw_payload) {
                 Some(p) => p,
@@ -887,14 +1022,14 @@ fn gre_recv_loop(
             },
             None => raw_payload,
         };
-
+        let payload = if padding {
+            match strip_padding(payload) { Some(p) => p, None => { log::trace!("gre pad strip failed"); continue; } }
+        } else { payload };
         if mux_fec.is_enabled() {
             match decode_payload(payload) {
                 Ok(frame) => match decode_packets_from_frame(frame, fec_state.as_mut()) {
                     Ok(pkts) => {
-                        for pkt in pkts {
-                            let _ = tx.send_blocking(InPacket { src_ip, pkt });
-                        }
+                        for pkt in pkts { let _ = tx.send_blocking(InPacket { src_ip, pkt }); }
                     }
                     Err(e) => log::trace!("gre mux decode: {}", e),
                 },
@@ -915,6 +1050,8 @@ fn tcp_recv_loop(
     allowed:   &[Ipv4Addr],
     tx:        mpsc::Sender<InPacket>,
     xor:       Option<&XorCipher>,
+    padding:   bool,
+    fake_tls:  bool,
 ) {
     let mut buf = vec![0u8; 65535];
     loop {
@@ -957,11 +1094,16 @@ fn tcp_recv_loop(
             },
             None => Bytes::copy_from_slice(raw_payload),
         };
-
+        // Strip fake TLS record header (5 bytes) if enabled.
+        let payload = if fake_tls {
+            if payload.len() < 5 { log::trace!("tcp tls strip too short"); continue; }
+            payload.slice(5..)
+        } else { payload };
+        let payload = if padding {
+            match strip_padding(payload) { Some(p) => p, None => { log::trace!("tcp pad strip failed"); continue; } }
+        } else { payload };
         match CandyPacket::decode(payload) {
-            Ok(pkt) => {
-                let _ = tx.send_blocking(InPacket { src_ip, pkt });
-            }
+            Ok(pkt) => { let _ = tx.send_blocking(InPacket { src_ip, pkt }); }
             Err(e) => log::trace!("tcp decode: {}", e),
         }
     }
