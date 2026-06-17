@@ -527,5 +527,5 @@ MIT — see [LICENSE](LICENSE)
 ---
 
 <div align="center">
-<sub>Made with ❤️ by <a href="https://github.com/AmiRCandy">AmiRCandy</a></sub>
+<sub>Made with ❤️ by <a href="https://github.com/AmiRCandy">AmiRCandy</a> · Built with the assistance of AI 🤖</sub>
 </div>
