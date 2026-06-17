@@ -23,7 +23,8 @@ Both the client and server forge source IPs and exchange tunnel data inside spoo
 7. [Performance Tuning](#performance-tuning)
 8. [Security & Encryption](#security--encryption)
 9. [Operational Notes](#operational-notes)
-10. [License](#license)
+10. [Manager Script](#manager-script)
+11. [License](#license)
 
 ---
 
@@ -413,6 +414,80 @@ sudo setcap cap_net_raw,cap_net_admin+ep ./target/release/candy-tunnel
 - The tunnel forwards **IPv4 only**; IPv6 packets are dropped at the TUN
 - `shuffle_data_port` and QUIC cannot be used together
 - `forward_ports = []` (empty) forwards all TCP/UDP ports arriving at the TUN
+
+---
+
+---
+
+## Manager Script
+
+`scripts/candy-manager.sh` is a fully-featured, interactive Bash management tool.  
+It downloads the binary from GitHub Releases, creates per-instance config files,
+registers systemd services, and lets you start/stop/monitor every instance.
+
+### One-line setup (first time)
+
+```bash
+sudo bash scripts/candy-manager.sh setup
+```
+
+The wizard will:
+1. Download the latest `CandyTunnel-linux-x86_64` binary from GitHub Releases  
+2. Walk you through all tunnel settings  
+3. **Ask whether to enable IP spoofing** — if you say *no*, `spoofed_ip` / `peer_spoofed_ip` are automatically set to the real IPs so the tunnel operates without forging any source address  
+4. Write a fully-commented TOML config to `/etc/candytunnel/<name>.toml`  
+5. Create and enable a `candytunnel@<name>.service` systemd unit  
+6. Optionally start the service immediately  
+
+### All commands
+
+```
+sudo candy-manager.sh setup                   # First-time guided setup
+sudo candy-manager.sh download                # (Re-)download latest binary
+sudo candy-manager.sh update                  # Update binary, restart services
+sudo candy-manager.sh configure               # Add another instance
+
+sudo candy-manager.sh start   <name>          # Start instance
+sudo candy-manager.sh stop    <name>          # Stop instance
+sudo candy-manager.sh restart <name>          # Restart instance
+sudo candy-manager.sh enable  <name>          # Auto-start on boot
+sudo candy-manager.sh disable <name>          # Disable auto-start
+sudo candy-manager.sh remove  <name>          # Stop + delete instance
+
+sudo candy-manager.sh status                  # Dashboard of all instances
+sudo candy-manager.sh list                    # List instance names
+sudo candy-manager.sh logs    <name> [N]      # Last N log lines (default 50)
+sudo candy-manager.sh follow  <name>          # Live log tail
+
+sudo candy-manager.sh gen-quic-cert           # Generate TLS cert for QUIC
+sudo candy-manager.sh uninstall               # Remove all services + binary
+```
+
+### Paths
+
+| Path | Purpose |
+|------|---------|
+| `/opt/candytunnel/candy-tunnel` | Installed binary |
+| `/etc/candytunnel/<name>.toml` | Instance config |
+| `/etc/systemd/system/candytunnel@.service` | Systemd template unit |
+| `/usr/local/bin/candy-tunnel` | Symlink for direct CLI use |
+
+### Spoofing vs No-Spoofing
+
+When the wizard asks *"Enable IP spoofing?"*:
+
+| Answer | Behaviour |
+|--------|-----------|
+| **Yes** | You provide fake source IPs; both client and server forge their source address in every packet — strong DPI evasion |
+| **No** | `spoofed_ip` is set equal to `real_ip`, `peer_spoofed_ip` equal to `peer_real_ip` — tunnel works with real addresses, simpler but easier to fingerprint |
+
+> ⚠️ Both sides **must** use the same spoofing mode. If the server expects a spoofed source but the client sends its real IP, packets will be dropped.
+
+### Requirements
+
+- Linux with systemd  
+- `curl`, `ip`, `iptables`  
+- `CAP_NET_RAW` + `CAP_NET_ADMIN` (root / sudo)  
 
 ---
 
