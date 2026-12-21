@@ -294,6 +294,8 @@ sudo ./target/release/candy-tunnel --config config/client.toml \
 
 ### Checker: test a list of spoof IPs end-to-end (with iperf3)
 
+> 📖 Full documentation: **[CHECKER.md](CHECKER.md)** — how it works, IP list format, CLI reference, results, security notes and troubleshooting.
+
 The `checker` binary answers a bigger question than check mode: *which
 spoofed IPs from my list actually work between these two servers, and how
 fast is each one?*
