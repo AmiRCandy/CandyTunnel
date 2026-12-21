@@ -110,6 +110,28 @@ impl TunDevice {
             .spawn(move || {
                 let mut buf = vec![0u8; read_mtu + 128];
                 loop {
+                    // Poll with a timeout instead of blocking in read() forever
+                    // so the thread (and its dup'd fd, which keeps the TUN
+                    // interface alive) exits shortly after the TunDevice is
+                    // dropped.  This lets callers tear a TUN down and create
+                    // a new one with the same name (checker mode does this
+                    // once per reachable candidate IP).
+                    if pkt_tx.is_closed() {
+                        break;
+                    }
+                    let mut pfd: libc::pollfd = unsafe { mem::zeroed() };
+                    pfd.fd = read_fd;
+                    pfd.events = libc::POLLIN;
+                    let ready = unsafe { libc::poll(&mut pfd, 1, 500) };
+                    if ready < 0 {
+                        let e = io::Error::last_os_error();
+                        if e.kind() == io::ErrorKind::Interrupted { continue; }
+                        log::warn!("tun poll error: {}", e);
+                        break;
+                    }
+                    if ready == 0 {
+                        continue;
+                    }
                     let n = unsafe {
                         libc::read(
                             read_fd,
@@ -119,8 +141,15 @@ impl TunDevice {
                     };
                     if n < 0 {
                         let e = io::Error::last_os_error();
-                        if e.kind() == io::ErrorKind::Interrupted { continue; }
+                        if e.kind() == io::ErrorKind::Interrupted
+                            || e.kind() == io::ErrorKind::WouldBlock
+                        {
+                            continue;
+                        }
                         log::warn!("tun read error: {}", e);
+                        break;
+                    }
+                    if n == 0 {
                         break;
                     }
                     let pkt = Bytes::copy_from_slice(&buf[..n as usize]);
