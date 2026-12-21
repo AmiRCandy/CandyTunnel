@@ -233,6 +233,7 @@ RUSTFLAGS="-C target-cpu=native" cargo build --release
 target/release/candy-tunnel   ← unified binary (client + server via role = "...")
 target/release/client         ← client-only binary
 target/release/server         ← server-only binary
+target/release/checker        ← spoof-IP checker + iperf3 benchmark (see below)
 ```
 
 ---
@@ -289,6 +290,74 @@ sudo ./target/release/candy-tunnel --config config/client.toml \
 1.2.3.4   23ms
 5.6.7.8   timeout
 ```
+
+
+### Checker: test a list of spoof IPs end-to-end (with iperf3)
+
+The `checker` binary answers a bigger question than check mode: *which
+spoofed IPs from my list actually work between these two servers, and how
+fast is each one?*
+
+Upload the **same** `checker` binary and the **same** IP list file to both
+machines, alongside your normal `config/server.toml` / `config/client.toml`
+(same `pre_shared_key`, transport, ports and TUN IPs as a normal deployment;
+the `spoofed_ip` values in the configs are overridden per candidate).
+Install `iperf3` on both machines first (`apt install iperf3`).
+
+```bash
+# ips.txt — one IPv4 (or CIDR) per line, # comments allowed
+# 8.8.8.8
+# 1.1.1.1
+# 203.0.113.0/29
+
+# Server machine (start first):
+sudo ./checker server --config config/server.toml --ips ips.txt
+
+# Client machine:
+sudo ./checker client --config config/client.toml --ips ips.txt \
+    --out checker_results.csv --json checker_results.json
+```
+
+For each IP in the list, in order, **both sides spoof that same IP** and
+try to reach each other: the client sends a probe `Syn` spoofed as the
+candidate to the server's real IP, and the server checker replies
+`SynAck` spoofed as the same candidate — so a successful probe proves the
+spoofed path in both directions.  Every IP that reaches then gets a real
+1-tunnel CandyTunnel session and an **iperf3 upload + download test**
+through the tunnel (`--iperf-time 10` seconds per direction by default).
+Unreachable or failing IPs are recorded and the sweep continues to the
+end of the list.
+
+The two sides stay in lock-step over a TCP control channel on their real
+IPs (`--control-port 51999` by default), authenticated with HMAC-SHA256
+over the config `pre_shared_key`.  The server only accepts the control
+connection from `peer_real_ip` (override with `--allow-any-control-peer`)
+and only ever tries IPs present in its own uploaded list; mismatched IP
+lists are rejected at handshake time.  Keep the control port firewalled
+to your peer where possible.  Root, or `CAP_NET_RAW` + `CAP_NET_ADMIN`,
+is required on both sides.  QUIC transport is not supported in checker
+mode (same limitation as check mode); mux/FEC, XOR and DPI settings from
+the config are honoured.
+
+Results are appended to the CSV as each IP finishes (so progress survives
+a crash), with an optional JSON array at the end:
+
+```csv
+ip,status,latency_ms,upload_mbps,download_mbps,error
+8.8.8.8,ok,23.41,412.55,388.10,
+1.1.1.1,unreachable,,,,
+203.0.113.1,partial,31.02,150.00,,download: iperf3 error: ...
+```
+
+`status` is one of `ok`, `partial`, `iperf_failed`, `unreachable`,
+`error`.  The client finishes with a summary and the top IPs ranked by
+`min(upload, download)`.  Useful flags: `--probe-timeout-ms`,
+`--probe-retries`, `--iperf-port`, `--iperf-bin`, `--control-host` /
+`--control-bind` (if the control channel must use a different address
+than `peer_real_ip` / `real_ip`).  Run `checker server --help` or
+`checker client --help` for the full list.  Do not run the normal
+client/server (or check mode) on either machine while checker is running
+— they would fight over the raw sockets and TUN name.
 
 ---
 
