@@ -112,13 +112,20 @@ impl CandyPacket {
     /// Encode the packet to bytes.
     pub fn encode(&self) -> Bytes {
         let mut buf = BytesMut::with_capacity(HEADER_SIZE + self.payload.len());
+        self.encode_into(&mut buf);
+        buf.freeze()
+    }
+
+    /// Encode the packet into `buf` (cleared first) to reuse allocations.
+    pub fn encode_into(&self, buf: &mut BytesMut) {
+        buf.clear();
+        buf.reserve(HEADER_SIZE + self.payload.len());
         buf.put_u32(MAGIC);
         buf.put_u8(VERSION);
         buf.put_u8(self.kind as u8);
         buf.put_u32(self.tunnel_id);
         buf.put_u32(self.seq);
-        buf.put(self.payload.clone());
-        buf.freeze()
+        buf.extend_from_slice(&self.payload);
     }
 
     /// Decode a packet from bytes. Returns an error on invalid input.
@@ -152,5 +159,17 @@ mod tests {
         assert_eq!(pkt.kind, PacketKind::Syn);
         assert_eq!(pkt.tunnel_id, 42);
         assert_eq!(pkt.seq, 12345);
+    }
+
+    #[test]
+    fn encode_into_matches_encode() {
+        let pkt = CandyPacket::new_data(7, 9, Bytes::from_static(b"abc"));
+        let a = pkt.encode();
+        let mut buf = BytesMut::new();
+        pkt.encode_into(&mut buf);
+        assert_eq!(&a[..], &buf[..]);
+        let decoded = CandyPacket::decode(a).unwrap();
+        assert_eq!(decoded.tunnel_id, 7);
+        assert_eq!(&decoded.payload[..], b"abc");
     }
 }

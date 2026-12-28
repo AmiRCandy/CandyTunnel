@@ -62,19 +62,21 @@ impl XorCipher {
     /// A fresh random nonce is chosen per call so the same payload always
     /// produces different wire bytes.
     pub fn encrypt(&self, plaintext: &[u8]) -> Bytes {
-        // Generate a random 12-byte nonce.
-        let nonce_bytes: [u8; 12] = rand::random();
-
         let mut out = BytesMut::with_capacity(XOR_NONCE_LEN + plaintext.len());
+        self.encrypt_into(plaintext, &mut out);
+        out.freeze()
+    }
+
+    /// Encrypt `plaintext` into `out` (cleared first) using a fresh nonce.
+    pub fn encrypt_into(&self, plaintext: &[u8], out: &mut BytesMut) {
+        let nonce_bytes: [u8; 12] = rand::random();
+        out.clear();
+        out.reserve(XOR_NONCE_LEN + plaintext.len());
         out.put_slice(&nonce_bytes);
         out.put_slice(plaintext);
-
-        // Encrypt the payload region in-place.
         let payload = &mut out[XOR_NONCE_LEN..];
         ChaCha20::new(self.key.as_ref().into(), &nonce_bytes.into())
             .apply_keystream(payload);
-
-        out.freeze()
     }
 
     // ── Decryption ────────────────────────────────────────────────────────────

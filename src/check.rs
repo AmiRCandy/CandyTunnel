@@ -35,7 +35,38 @@ pub async fn run_spoof_check(cfg: Arc<Config>, opts: CheckOptions) -> Result<()>
 
     log::info!("check start ips={} timeout_ms={} workers={}", ips.len(), opts.timeout.as_millis(), opts.workers);
 
-    let sender = RawSender::spawn(cfg.io_channel_capacity, cfg.xor_cipher(), cfg.dpi_obfuscation())?;
+    let mut tune = cfg.io_tune();
+    let arq = if cfg.enable_arq
+        && !matches!(cfg.uplink_protocol, TunnelProtocol::Tcp | TunnelProtocol::Quic)
+        && !matches!(cfg.downlink_protocol, TunnelProtocol::Tcp | TunnelProtocol::Quic)
+    {
+        Some(std::sync::Arc::new(crate::arq::ArqRuntime::new(crate::arq::ArqConfig {
+            window: cfg.arq_window,
+            rto: std::time::Duration::from_millis(cfg.arq_rto_ms),
+            max_retries: 12,
+        })))
+    } else {
+        None
+    };
+    tune.arq = arq.clone();
+    let sender = RawSender::spawn_tuned(
+        cfg.io_channel_capacity,
+        cfg.frame_crypto(),
+        cfg.dpi_obfuscation(),
+        tune.clone(),
+    )?;
+    if let Some(arq) = &arq {
+        let addr = crate::tunnel::PeerAddr {
+            local_spoof: cfg.spoofed_ip,
+            peer_real: cfg.peer_real_ip,
+            data_port: cfg.data_port,
+            data_ports: None,
+            icmp_id: cfg.icmp_id,
+            random_icmp_id: cfg.random_icmp_id,
+            is_server: false,
+        };
+        arq.attach_emit(sender.clone(), addr, cfg.uplink_protocol);
+    }
 
     let data_ports = cfg.build_data_port_pool()?;
     if let Some(ports) = &data_ports {
@@ -51,7 +82,7 @@ pub async fn run_spoof_check(cfg: Arc<Config>, opts: CheckOptions) -> Result<()>
     allowed.push(cfg.peer_real_ip);
     allowed.push(cfg.peer_spoofed_ip);
 
-    let mut receiver = RawReceiver::spawn(
+    let mut receiver = RawReceiver::spawn_tuned(
         cfg.downlink_protocol,
         port_filter,
         cfg.icmp_id,
@@ -59,8 +90,9 @@ pub async fn run_spoof_check(cfg: Arc<Config>, opts: CheckOptions) -> Result<()>
         allowed,
         cfg.mux_fec_config(),
         cfg.io_channel_capacity,
-        cfg.xor_cipher(),
+        cfg.frame_crypto(),
         cfg.dpi_obfuscation(),
+        tune,
     )?;
 
     let pending: Arc<DashMap<u32, oneshot::Sender<Instant>>> = Arc::new(DashMap::new());

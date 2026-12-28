@@ -13,6 +13,7 @@ use rand::seq::SliceRandom;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::crypto::{CryptoMode, FrameCrypto};
 use crate::mux_fec::MuxFecConfig;
 use crate::xor::XorCipher;
 
@@ -244,6 +245,45 @@ pub struct Config {
     pub fake_tls_header: bool,
     /// Set a random plausible DSCP value in the IPv4 ToS field.
     pub random_dscp: bool,
+
+    // ── v4.2 optional features (safe defaults preserve v4.1 wire format) ──
+
+    /// Wire crypto: empty derives from `enable_xor`; `none` / `chacha20` / `aead`.
+    pub crypto_mode: CryptoMode,
+    /// Enable the optional KCP-style selective-repeat ARQ layer.
+    pub enable_arq: bool,
+    /// ARQ send/receive window in packets.
+    pub arq_window: u32,
+    /// Initial ARQ retransmission timeout in milliseconds (0 = 200).
+    pub arq_rto_ms: u64,
+    /// Adapt FEC group size to measured receive loss.
+    pub fec_adaptive: bool,
+    /// Emit FEC parity for a partial group after this many milliseconds (0 = only when full).
+    pub fec_parity_flush_ms: u64,
+    /// Path MTU used by `auto_mtu` (typically 1500).
+    pub path_mtu: usize,
+    /// Clamp `mtu`/`tun_mtu` so the outer packet fits in `path_mtu`.
+    pub auto_mtu: bool,
+    /// Set the IPv4 Don't Fragment bit on outer packets.
+    pub set_df: bool,
+    /// Raw send worker threads (1 preserves v4.1 behaviour).
+    pub io_workers: usize,
+    /// Attach a classic BPF filter to raw receive sockets.
+    pub enable_bpf: bool,
+    /// Try `SO_RCVBUFFORCE` / `SO_SNDBUFFORCE` before falling back.
+    pub force_sock_buf: bool,
+    /// Requested socket buffer size in bytes.
+    pub sock_buf_bytes: usize,
+    /// Drop the oldest queued packet when a latency-mode queue is full.
+    pub drop_oldest: bool,
+    /// Flush mux batches as soon as the inbound queue is drained.
+    pub mux_immediate: bool,
+    /// Use RFC 9221 QUIC DATAGRAM frames instead of stream 0.
+    pub quic_datagram: bool,
+    /// Shape the QUIC ClientHello like a browser (GREASE, ALPN h3).
+    pub quic_camouflage: bool,
+    /// Keep raw UDP available; if QUIC handshake fails, log and continue waiting.
+    pub quic_fallback_udp: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -346,6 +386,43 @@ struct ConfigFile {
     fake_tls_header: bool,
     #[serde(default)]
     random_dscp: bool,
+
+    #[serde(default)]
+    crypto_mode: String,
+    #[serde(default)]
+    enable_arq: bool,
+    #[serde(default = "default_arq_window")]
+    arq_window: u32,
+    #[serde(default = "default_arq_rto_ms")]
+    arq_rto_ms: u64,
+    #[serde(default)]
+    fec_adaptive: bool,
+    #[serde(default)]
+    fec_parity_flush_ms: u64,
+    #[serde(default = "default_path_mtu")]
+    path_mtu: usize,
+    #[serde(default = "default_auto_mtu")]
+    auto_mtu: bool,
+    #[serde(default)]
+    set_df: bool,
+    #[serde(default = "default_io_workers")]
+    io_workers: usize,
+    #[serde(default = "default_true")]
+    enable_bpf: bool,
+    #[serde(default = "default_true")]
+    force_sock_buf: bool,
+    #[serde(default = "default_sock_buf_bytes")]
+    sock_buf_bytes: usize,
+    #[serde(default)]
+    drop_oldest: bool,
+    #[serde(default = "default_true")]
+    mux_immediate: bool,
+    #[serde(default)]
+    quic_datagram: bool,
+    #[serde(default)]
+    quic_camouflage: bool,
+    #[serde(default)]
+    quic_fallback_udp: bool,
 }
 
 fn default_tunnel_count() -> usize { 4 }
@@ -383,6 +460,13 @@ fn default_random_icmp_id() -> bool { false }
 fn default_log_level() -> String { "info".to_string() }
 fn default_enable_xor() -> bool { false }
 fn default_packet_padding_max() -> u8 { 64 }
+fn default_arq_window() -> u32 { 64 }
+fn default_arq_rto_ms() -> u64 { 200 }
+fn default_path_mtu() -> usize { 1500 }
+fn default_auto_mtu() -> bool { true }
+fn default_io_workers() -> usize { 1 }
+fn default_true() -> bool { true }
+fn default_sock_buf_bytes() -> usize { 4 * 1024 * 1024 }
 
 const SHUFFLE_PORT_MIN: u16 = 49152;
 const SHUFFLE_PORT_MAX: u16 = 65535;
@@ -399,7 +483,7 @@ impl Config {
 
         let fallback_protocol = raw.protocol.unwrap_or_else(default_tunnel_protocol);
 
-        Ok(Self {
+        let mut cfg = Self {
             role: raw.role,
             real_ip: raw.real_ip,
             peer_real_ip: raw.peer_real_ip,
@@ -458,7 +542,27 @@ impl Config {
             ttl_jitter:         raw.ttl_jitter,
             fake_tls_header:    raw.fake_tls_header,
             random_dscp:        raw.random_dscp,
-        })
+            crypto_mode: resolve_crypto_mode(&raw.crypto_mode, raw.enable_xor)?,
+            enable_arq: raw.enable_arq,
+            arq_window: raw.arq_window.max(8),
+            arq_rto_ms: if raw.arq_rto_ms == 0 { 200 } else { raw.arq_rto_ms },
+            fec_adaptive: raw.fec_adaptive,
+            fec_parity_flush_ms: raw.fec_parity_flush_ms,
+            path_mtu: raw.path_mtu.max(576),
+            auto_mtu: raw.auto_mtu,
+            set_df: raw.set_df,
+            io_workers: raw.io_workers.max(1),
+            enable_bpf: raw.enable_bpf,
+            force_sock_buf: raw.force_sock_buf,
+            sock_buf_bytes: raw.sock_buf_bytes.max(64 * 1024),
+            drop_oldest: raw.drop_oldest,
+            mux_immediate: raw.mux_immediate,
+            quic_datagram: raw.quic_datagram,
+            quic_camouflage: raw.quic_camouflage,
+            quic_fallback_udp: raw.quic_fallback_udp,
+        };
+        crate::mtu::clamp_config_mtu(&mut cfg);
+        Ok(cfg)
     }
 
     /// Build a deterministic pool of data ports for shuffle mode.
@@ -566,6 +670,9 @@ impl Config {
             multiplex_max_payload: self.multiplex_max_payload.min(self.mtu.max(256)),
             enable_fec: self.enable_fec,
             fec_group_size: self.fec_group_size,
+            mux_immediate: self.mux_immediate,
+            fec_adaptive: self.fec_adaptive,
+            fec_parity_flush_ms: self.fec_parity_flush_ms,
         }
     }
 
@@ -577,12 +684,37 @@ impl Config {
         }
     }
 
-    /// Return an [`XorCipher`] if XOR obfuscation is enabled, or `None`.
+    /// Return an [`XorCipher`] if legacy ChaCha20 obfuscation is enabled.
     pub fn xor_cipher(&self) -> Option<XorCipher> {
-        if self.enable_xor {
+        if self.effective_crypto_mode() == CryptoMode::ChaCha20 {
             Some(XorCipher::new(&self.xor_key))
         } else {
             None
+        }
+    }
+
+    /// Resolved crypto mode (`crypto_mode` if set, otherwise `enable_xor`).
+    pub fn effective_crypto_mode(&self) -> CryptoMode {
+        self.crypto_mode
+    }
+
+    /// Frame encryptor for the resolved crypto mode.
+    pub fn frame_crypto(&self) -> FrameCrypto {
+        FrameCrypto::from_mode(self.effective_crypto_mode(), &self.xor_key)
+    }
+
+    /// Raw I/O tuning derived from this config.
+    pub fn io_tune(&self) -> crate::raw_socket::IoTune {
+        crate::raw_socket::IoTune {
+            sock_buf_bytes: self.sock_buf_bytes,
+            force_sock_buf: self.force_sock_buf,
+            enable_bpf: self.enable_bpf,
+            set_df: self.set_df,
+            io_workers: self.io_workers,
+            fast_path: self.perf_mode == PerfMode::Latency,
+            drop_oldest: self.drop_oldest || self.perf_mode == PerfMode::Latency,
+            bpf: None,
+            arq: None,
         }
     }
 
@@ -607,6 +739,14 @@ pub fn pick_data_port(data_port: u16, pool: &Option<Arc<Vec<u16>>>) -> u16 {
     data_port
 }
 
+fn resolve_crypto_mode(raw: &str, enable_xor: bool) -> anyhow::Result<CryptoMode> {
+    let mode = raw.trim();
+    if mode.is_empty() || mode.eq_ignore_ascii_case("auto") {
+        return Ok(if enable_xor { CryptoMode::ChaCha20 } else { CryptoMode::None });
+    }
+    CryptoMode::parse(mode)
+}
+
 fn read_used_ports(ip: Ipv4Addr) -> HashSet<u16> {
     let mut used = HashSet::new();
     if let Err(e) = collect_ports_from_proc("/proc/net/tcp", ip, &mut used) {
@@ -616,6 +756,29 @@ fn read_used_ports(ip: Ipv4Addr) -> HashSet<u16> {
         log::warn!("unable to read /proc/net/udp: {}", e);
     }
     used
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn example_client_config_loads_with_defaults() {
+        let cfg = Config::from_file("config/client.toml").expect("client.toml");
+        assert_eq!(cfg.role, TunnelRole::Client);
+        assert!(!cfg.enable_arq);
+        assert!(!cfg.quic_datagram);
+        assert_eq!(cfg.effective_crypto_mode(), CryptoMode::None);
+        assert!(cfg.auto_mtu);
+        assert!(cfg.mux_immediate);
+    }
+
+    #[test]
+    fn example_server_config_loads() {
+        let cfg = Config::from_file("config/server.toml").expect("server.toml");
+        assert_eq!(cfg.role, TunnelRole::Server);
+        assert_eq!(cfg.data_port, 51820);
+    }
 }
 
 fn collect_ports_from_proc(
