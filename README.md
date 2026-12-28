@@ -214,7 +214,7 @@ sudo bash candy-manager.sh follow <name>    # Live log tail (Ctrl-C to exit)
 |---|---|
 | **OS** | Linux (raw socket support required) |
 | **Privileges** | `CAP_NET_RAW` + `CAP_NET_ADMIN`, or root |
-| **Rust** | 1.75+ (edition 2021) |
+| **Rust** | 1.88+ (edition 2021) |
 | **Build tools** | `cargo`, `gcc` / `clang` |
 
 ### Build commands
@@ -395,6 +395,31 @@ The manager script generates a fully-commented config file covering every option
 | `io_channel_capacity` | both | `16384` | Raw I/O and mux queue capacity |
 | `runtime_worker_threads` | both | `0` | Tokio worker threads (0 = auto) |
 
+### v4.2 optional options
+
+These keys are optional. Omitting them keeps v4.1 behaviour and wire format.
+
+| Field | Default | Description |
+|---|---|---|
+| `crypto_mode` | *(from `enable_xor`)* | `none` · `chacha20` · `aead` (ChaCha20-Poly1305). AEAD is **not** wire-compatible with legacy ChaCha20 |
+| `enable_arq` | `false` | KCP-style selective-repeat ARQ over UDP/ICMP/GRE/IPIP/Proto58. Both sides must enable it |
+| `arq_window` | `64` | ARQ send/receive window in packets |
+| `arq_rto_ms` | `200` | Initial ARQ retransmission timeout |
+| `fec_adaptive` | `false` | Documented adaptive FEC helper; group size still travels in the mux header |
+| `fec_parity_flush_ms` | `0` | Emit parity for a partial FEC group after this many ms (`0` = only when the group fills) |
+| `path_mtu` | `1500` | Path MTU used by `auto_mtu` |
+| `auto_mtu` | `true` | Clamp `mtu`/`tun_mtu` so outer headers + crypto + padding fit in `path_mtu` |
+| `set_df` | `false` | Set the outer IPv4 Don't Fragment bit |
+| `io_workers` | `1` | Raw send worker threads |
+| `enable_bpf` | `true` | Attach a classic BPF filter to raw receive sockets |
+| `force_sock_buf` | `true` | Try `SO_RCVBUFFORCE`/`SO_SNDBUFFORCE`, then fall back |
+| `sock_buf_bytes` | `4194304` | Requested socket buffer size |
+| `drop_oldest` | `false` | Drop the oldest queued packet when a latency queue is full (`perf_mode=latency` turns this on) |
+| `mux_immediate` | `true` | Flush mux batches as soon as the inbound queue is drained (no idle 1 ms wait) |
+| `quic_datagram` | `false` | Use RFC 9221 DATAGRAM frames instead of QUIC stream 0 |
+| `quic_camouflage` | `false` | Enable QUIC GREASE and prefer ALPN `h3` |
+| `quic_fallback_udp` | `false` | Reserved; raw UDP remains the default non-QUIC transport |
+
 ### Logging
 
 | Field | Side | Default | Description |
@@ -404,6 +429,17 @@ The manager script generates a fully-commented config file covering every option
 ---
 
 ## 📈 Performance Tuning
+
+### Latency vs throughput profiles
+
+| Goal | Suggested settings |
+|---|---|
+| Lowest ping | `perf_mode = "latency"`, `auto_tune = true`, `enable_multiplex = false`, `drop_oldest = true` |
+| Lossy path | `enable_fec = true`, `fec_parity_flush_ms = 2`, optionally `enable_arq = true` |
+| Bulk throughput | `perf_mode = "throughput"`, `io_workers = 2` or more, `enable_multiplex = true` |
+| Authenticated frames | `crypto_mode = "aead"` on **both** peers |
+
+`scripts/bench_netns.sh` runs a two-namespace ping/iperf3 comparison. `tc netem` is used when the kernel provides it.
 
 ### Auto-tune (on by default)
 
@@ -467,7 +503,8 @@ Wire format when enabled:
 
 - Fresh random 12-byte nonce per frame — identical payloads always produce different ciphertext
 - Key derived from `xor_key` (or `pre_shared_key`) via SHA-256
-- **Confidentiality + DPI evasion**; HMAC auth still protects integrity
+- **Confidentiality + DPI evasion**. Legacy ChaCha20 has no authentication tag
+- Optional `crypto_mode = "aead"` adds a Poly1305 tag and rejects tampered frames
 - Negligible overhead even at 10 Gbps line rate
 
 ### Minimal privileges
@@ -492,7 +529,8 @@ sudo setcap cap_net_raw,cap_net_admin+ep ./target/release/candy-tunnel
 | **Protocol agreement** | Both sides must use the same `uplink_protocol`, `downlink_protocol`, `data_port`, `icmp_id`, `pre_shared_key`, `enable_xor`, `xor_key` |
 | **TUN IPs** | `tun_ip` and `tun_peer_ip` must be **swapped** between client and server |
 | **QUIC** | Requires **both** `uplink_protocol = "quic"` and `downlink_protocol = "quic"` |
-| **Mux/FEC** | Only for UDP / ICMP / Proto58 / IPIP — unavailable for TCP or QUIC |
+| **Mux/FEC** | Only for UDP / ICMP / Proto58 / IPIP / GRE — unavailable for TCP or QUIC |
+| **AEAD / ARQ / QUIC DATAGRAM** | Opt-in. Both peers must enable the same option; old peers keep the v4.1 wire format when the option is off |
 | **IPv4 only** | The tunnel forwards IPv4 traffic only; IPv6 is dropped at the TUN |
 | **Port shuffle + QUIC** | These two options cannot be used together |
 | **Port forwarding** | `forward_ports = []` (empty) forwards **all** TCP/UDP ports arriving at the TUN |

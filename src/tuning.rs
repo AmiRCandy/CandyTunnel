@@ -59,6 +59,18 @@ pub fn apply_auto_tune(cfg: &mut Config) -> Option<TuningSummary> {
     cfg.multiplex_flush_ms = flush_ms;
     cfg.multiplex_max_payload = max_payload;
 
+    if cfg.perf_mode == PerfMode::Latency {
+        cfg.drop_oldest = true;
+        cfg.mux_immediate = true;
+        // Latency mode keeps queues short even when auto-tune is on.
+        cfg.channel_capacity = cfg.channel_capacity.min(128);
+        cfg.io_channel_capacity = cfg.io_channel_capacity.min(256);
+    } else {
+        cfg.mux_immediate = true;
+    }
+
+    crate::mtu::clamp_config_mtu(cfg);
+
     Some(TuningSummary {
         profile,
         perf_mode: cfg.perf_mode,
@@ -115,11 +127,14 @@ fn tune_channels(mode: PerfMode, profile: &SystemProfile) -> (usize, usize, usiz
 
     let base_capacity = match mode {
         PerfMode::Throughput => 8192,
-        PerfMode::Latency    => 2048,
+        // Latency mode uses small bounded queues to avoid bufferbloat.
+        PerfMode::Latency    => 64,
         PerfMode::Balanced   => 4096,
     };
 
-    let mem_mult = if profile.mem_gb >= 32.0 {
+    let mem_mult = if mode == PerfMode::Latency {
+        1
+    } else if profile.mem_gb >= 32.0 {
         8
     } else if profile.mem_gb >= 16.0 {
         4
@@ -129,10 +144,14 @@ fn tune_channels(mode: PerfMode, profile: &SystemProfile) -> (usize, usize, usiz
         1
     };
 
-    let channel_capacity    = (base_capacity * mem_mult).max(512);
+    let channel_capacity    = (base_capacity * mem_mult).max(if mode == PerfMode::Latency { 32 } else { 512 });
     // I/O queue should be at least 2× the per-tunnel channel to avoid back-pressure
     // when multiple tunnels are all active simultaneously.
-    let io_channel_capacity = (channel_capacity * 2).max(1024);
+    let io_channel_capacity = if mode == PerfMode::Latency {
+        (channel_capacity * 2).max(64)
+    } else {
+        (channel_capacity * 2).max(1024)
+    };
 
     (tunnel_count, channel_capacity, io_channel_capacity)
 }
@@ -143,11 +162,12 @@ fn tune_mux(mode: PerfMode, mtu: usize) -> (bool, u64, usize) {
     match mode {
         // Throughput: aggressive batching; 1 ms flush keeps latency tolerable
         // while still amortising per-packet syscall overhead.
-        PerfMode::Throughput => (true, 1, max_payload),
+        // Throughput still batches, but idle packets are flushed immediately.
+        PerfMode::Throughput => (true, 0, max_payload),
         // Latency: disable mux so every packet is sent immediately.
-        PerfMode::Latency    => (false, 1, max_payload.min(900)),
-        // Balanced: light batching with a 1 ms flush window.
-        PerfMode::Balanced   => (true, 1, max_payload),
+        PerfMode::Latency    => (false, 0, max_payload.min(900)),
+        // Balanced: batch only packets already queued; no idle wait.
+        PerfMode::Balanced   => (true, 0, max_payload),
     }
 }
 

@@ -189,3 +189,21 @@ tun_netmask = "255.255.255.252"
 
 # TUN MTU (clamped to `mtu`).
 tun_mtu = 1380
+
+# ─────────────────────────────────────────────────────────────────────────────
+# v4.2 optional features  (safe defaults keep v4.1 wire compatibility)
+# Enable the same values on both peers. Leave commented to keep defaults.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# crypto_mode = "aead"          # ChaCha20-Poly1305; default derives from enable_xor
+# enable_arq = true             # KCP-style selective repeat (both sides)
+# arq_window = 64
+# fec_adaptive = true
+# fec_parity_flush_ms = 2
+# path_mtu = 1500
+# auto_mtu = true               # clamp TUN MTU so the outer packet fits path_mtu
+# set_df = false
+# io_workers = 1
+# enable_bpf = true
+# quic_datagram = true          # RFC 9221 DATAGRAM frames (both sides)
+# quic_camouflage = true        # GREASE + ALPN h3

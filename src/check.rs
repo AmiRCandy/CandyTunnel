@@ -35,7 +35,12 @@ pub async fn run_spoof_check(cfg: Arc<Config>, opts: CheckOptions) -> Result<()>
 
     log::info!("check start ips={} timeout_ms={} workers={}", ips.len(), opts.timeout.as_millis(), opts.workers);
 
-    let sender = RawSender::spawn(cfg.io_channel_capacity, cfg.xor_cipher(), cfg.dpi_obfuscation())?;
+    let sender = RawSender::spawn_tuned(
+        cfg.io_channel_capacity,
+        cfg.frame_crypto(),
+        cfg.dpi_obfuscation(),
+        cfg.io_tune(),
+    )?;
 
     let data_ports = cfg.build_data_port_pool()?;
     if let Some(ports) = &data_ports {
@@ -51,7 +56,7 @@ pub async fn run_spoof_check(cfg: Arc<Config>, opts: CheckOptions) -> Result<()>
     allowed.push(cfg.peer_real_ip);
     allowed.push(cfg.peer_spoofed_ip);
 
-    let mut receiver = RawReceiver::spawn(
+    let mut receiver = RawReceiver::spawn_tuned(
         cfg.downlink_protocol,
         port_filter,
         cfg.icmp_id,
@@ -59,8 +64,9 @@ pub async fn run_spoof_check(cfg: Arc<Config>, opts: CheckOptions) -> Result<()>
         allowed,
         cfg.mux_fec_config(),
         cfg.io_channel_capacity,
-        cfg.xor_cipher(),
+        cfg.frame_crypto(),
         cfg.dpi_obfuscation(),
+        cfg.io_tune(),
     )?;
 
     let pending: Arc<DashMap<u32, oneshot::Sender<Instant>>> = Arc::new(DashMap::new());

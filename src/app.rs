@@ -126,11 +126,14 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
         cfg.shuffle_port_range(),
     );
 
-    let xor_cipher = cfg.xor_cipher();
+    let crypto = cfg.frame_crypto();
     let dpi = cfg.dpi_obfuscation();
-    log::debug!("client xor_encryption={} dpi_padding={} ttl_jitter={} fake_tls={} dscp={}",
-        xor_cipher.is_some(), dpi.packet_padding, dpi.ttl_jitter, dpi.fake_tls_header, dpi.random_dscp);
-    let sender = RawSender::spawn(cfg.io_channel_capacity, xor_cipher.clone(), dpi.clone())?;
+    let mut tune = cfg.io_tune();
+    let arq = maybe_arq(&cfg);
+    tune.arq = arq.clone();
+    log::debug!("client crypto={:?} dpi_padding={} ttl_jitter={} fake_tls={} dscp={}",
+        crypto.mode(), dpi.packet_padding, dpi.ttl_jitter, dpi.fake_tls_header, dpi.random_dscp);
+    let sender = RawSender::spawn_tuned(cfg.io_channel_capacity, crypto.clone(), dpi.clone(), tune.clone())?;
 
     let mut allowed = cfg.allowed_peers.clone();
     allowed.push(cfg.peer_real_ip);
@@ -141,7 +144,7 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
         let (qs, qr) = spawn_quic_client(sender, cfg.clone(), allowed)?;
         (PacketSender::Quic(qs), PacketReceiver::Quic(qr))
     } else {
-        let rx = RawReceiver::spawn(
+        let rx = RawReceiver::spawn_tuned(
             cfg.downlink_protocol,
             port_filter,
             cfg.icmp_id,
@@ -149,8 +152,9 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
             allowed,
             cfg.mux_fec_config(),
             cfg.io_channel_capacity,
-            xor_cipher,
+            crypto,
             dpi,
+            tune,
         )?;
         let peer_addr = PeerAddr {
             local_spoof: cfg.pick_spoofed_ip(),
@@ -161,6 +165,7 @@ pub async fn run_client(cfg: Arc<Config>) -> Result<()> {
             random_icmp_id: cfg.random_icmp_id,
             is_server:   false,
         };
+        attach_arq(arq.as_ref(), sender.clone(), peer_addr.clone(), cfg.uplink_protocol);
         let mux_fec = if cfg.mux_fec_config().is_enabled()
             && matches!(cfg.uplink_protocol, TunnelProtocol::Udp | TunnelProtocol::Icmp | TunnelProtocol::Proto58 | TunnelProtocol::Ipip | TunnelProtocol::Gre) {
             Some(crate::mux_fec::MuxFecSender::spawn(
@@ -263,11 +268,14 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
         cfg.shuffle_port_range(),
     );
 
-    let xor_cipher = cfg.xor_cipher();
+    let crypto = cfg.frame_crypto();
     let dpi = cfg.dpi_obfuscation();
-    log::debug!("server xor_encryption={} dpi_padding={} ttl_jitter={} fake_tls={} dscp={}",
-        xor_cipher.is_some(), dpi.packet_padding, dpi.ttl_jitter, dpi.fake_tls_header, dpi.random_dscp);
-    let sender = RawSender::spawn(cfg.io_channel_capacity, xor_cipher.clone(), dpi.clone())?;
+    let mut tune = cfg.io_tune();
+    let arq = maybe_arq(&cfg);
+    tune.arq = arq.clone();
+    log::debug!("server crypto={:?} dpi_padding={} ttl_jitter={} fake_tls={} dscp={}",
+        crypto.mode(), dpi.packet_padding, dpi.ttl_jitter, dpi.fake_tls_header, dpi.random_dscp);
+    let sender = RawSender::spawn_tuned(cfg.io_channel_capacity, crypto.clone(), dpi.clone(), tune.clone())?;
 
     let mut allowed = if allow_any { Vec::new() } else { cfg.allowed_peers.clone() };
     if !allow_any {
@@ -280,7 +288,7 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
         let (qs, qr) = spawn_quic_server(sender, cfg.clone(), allowed)?;
         (PacketSender::Quic(qs), PacketReceiver::Quic(qr))
     } else {
-        let rx = RawReceiver::spawn(
+        let rx = RawReceiver::spawn_tuned(
             cfg.downlink_protocol,
             port_filter,
             cfg.icmp_id,
@@ -288,8 +296,9 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
             allowed,
             cfg.mux_fec_config(),
             cfg.io_channel_capacity,
-            xor_cipher,
+            crypto,
             dpi,
+            tune,
         )?;
         let peer_addr = PeerAddr {
             local_spoof: cfg.pick_spoofed_ip(),
@@ -300,6 +309,7 @@ pub async fn run_server(cfg: Arc<Config>, allow_any: bool) -> Result<()> {
             random_icmp_id: cfg.random_icmp_id,
             is_server:   true,
         };
+        attach_arq(arq.as_ref(), sender.clone(), peer_addr.clone(), cfg.uplink_protocol);
         let mux_fec = if cfg.mux_fec_config().is_enabled()
             && matches!(cfg.uplink_protocol, TunnelProtocol::Udp | TunnelProtocol::Icmp | TunnelProtocol::Proto58 | TunnelProtocol::Ipip | TunnelProtocol::Gre) {
             Some(crate::mux_fec::MuxFecSender::spawn(
@@ -462,6 +472,41 @@ async fn run_tun_client(cfg: Arc<Config>, manager: TunnelManager) -> Result<()> 
     }
 
     run_tun_reader(tun, pool, &forward_ports).await
+}
+
+fn maybe_arq(cfg: &Config) -> Option<std::sync::Arc<crate::arq::ArqRuntime>> {
+    if !cfg.enable_arq {
+        return None;
+    }
+    if matches!(cfg.uplink_protocol, TunnelProtocol::Tcp | TunnelProtocol::Quic) {
+        log::warn!("enable_arq is ignored for tcp/quic transports");
+        return None;
+    }
+    Some(std::sync::Arc::new(crate::arq::ArqRuntime::new(crate::arq::ArqConfig {
+        window: cfg.arq_window,
+        rto: Duration::from_millis(cfg.arq_rto_ms),
+        max_retries: 12,
+    })))
+}
+
+fn attach_arq(
+    arq: Option<&std::sync::Arc<crate::arq::ArqRuntime>>,
+    sender: RawSender,
+    addr: PeerAddr,
+    protocol: TunnelProtocol,
+) {
+    let Some(arq) = arq else { return; };
+    arq.attach_emit(sender, addr, protocol);
+    let arq = arq.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let frames = arq.timeouts();
+            if !frames.is_empty() {
+                arq.emit_frames(frames);
+            }
+        }
+    });
 }
 
 enum PacketReceiver {

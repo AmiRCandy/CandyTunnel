@@ -6,8 +6,8 @@
 //! - The same startup banner and auto-tune summary helpers as before
 //!
 //! Output format (terminal):
-//! ```
-//! 14:23:01 [INFO ] [app] CandyTunnel client starting …
+//! ```text
+//! 14:23:01 [INFO ] [app] CandyTunnel client starting ...
 //! ```
 //! Level colours (simplelog built-in):
 //!   ERROR → red   WARN → yellow   INFO → cyan   DEBUG → blue   TRACE → white

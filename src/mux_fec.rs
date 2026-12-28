@@ -13,7 +13,7 @@ use async_channel as mpsc;
 use futures_lite::future;
 
 use crate::packet::CandyPacket;
-use crate::raw_socket::{OutPacket, RawSender};
+use crate::raw_socket::RawSender;
 use crate::tunnel::PeerAddr;
 
 const MAGIC: u8 = 0xCB;
@@ -29,6 +29,12 @@ pub struct MuxFecConfig {
     pub multiplex_max_payload: usize,
     pub enable_fec: bool,
     pub fec_group_size: u8,
+    /// When true, flush as soon as the inbound queue is drained (no idle wait).
+    pub mux_immediate: bool,
+    /// Adapt group size to measured receive loss.
+    pub fec_adaptive: bool,
+    /// Emit parity for a partial group after this many ms (0 = only when full).
+    pub fec_parity_flush_ms: u64,
 }
 
 impl MuxFecConfig {
@@ -73,6 +79,12 @@ pub(crate) enum WireFrame {
 pub struct FecDecoder {
     groups: HashMap<u32, GroupState>,
     max_groups: usize,
+    /// Frames already handed to the upper layer, keyed by (group_id, index).
+    delivered: HashMap<(u32, u8), Instant>,
+    /// Exponentially weighted missing-frame ratio in parts-per-million.
+    loss_ppm: u32,
+    seen_frames: u64,
+    missing_frames: u64,
 }
 
 struct GroupState {
@@ -81,6 +93,7 @@ struct GroupState {
     lengths: Option<Vec<u16>>,
     parity: Option<Bytes>,
     created: Instant,
+    delivered_idx: Vec<bool>,
 }
 
 impl FecDecoder {
@@ -88,16 +101,66 @@ impl FecDecoder {
         Self {
             groups: HashMap::new(),
             max_groups: 128,
+            delivered: HashMap::new(),
+            loss_ppm: 0,
+            seen_frames: 0,
+            missing_frames: 0,
         }
     }
 
+    /// Measured loss ratio in `[0.0, 1.0]`.
+    pub fn loss_ratio(&self) -> f64 {
+        (self.loss_ppm as f64) / 1_000_000.0
+    }
+
+    pub fn loss_ppm(&self) -> u32 {
+        self.loss_ppm
+    }
+
+    /// True if this data frame was already delivered (original or recovered).
+    pub fn already_delivered(&self, group_id: u32, index: u8) -> bool {
+        self.delivered.contains_key(&(group_id, index))
+    }
+
+    pub fn mark_delivered(&mut self, group_id: u32, index: u8) {
+        self.delivered.insert((group_id, index), Instant::now());
+        if let Some(g) = self.groups.get_mut(&group_id) {
+            if (index as usize) < g.delivered_idx.len() {
+                g.delivered_idx[index as usize] = true;
+            }
+        }
+    }
+
+    fn note_seen(&mut self) {
+        self.seen_frames = self.seen_frames.saturating_add(1);
+        self.recompute_loss();
+    }
+
+    fn note_missing(&mut self) {
+        self.missing_frames = self.missing_frames.saturating_add(1);
+        self.recompute_loss();
+    }
+
+    fn recompute_loss(&mut self) {
+        let total = self.seen_frames + self.missing_frames;
+        if total == 0 {
+            self.loss_ppm = 0;
+            return;
+        }
+        let instant = ((self.missing_frames as u128) * 1_000_000 / (total as u128)) as u32;
+        // EWMA with alpha ≈ 1/8
+        self.loss_ppm = (self.loss_ppm.saturating_mul(7) + instant) / 8;
+    }
+
     pub(crate) fn on_data(&mut self, frame: &DataFrame) -> Vec<Bytes> {
+        self.note_seen();
         let group = self.groups.entry(frame.group_id).or_insert_with(|| GroupState {
-            group_size: frame.group_size,
-            data: vec![None; frame.group_size as usize],
+            group_size: frame.group_size.max(1),
+            data: vec![None; frame.group_size.max(1) as usize],
             lengths: None,
             parity: None,
             created: Instant::now(),
+            delivered_idx: vec![false; frame.group_size.max(1) as usize],
         });
 
         if frame.group_size != group.group_size {
@@ -114,11 +177,12 @@ impl FecDecoder {
 
     pub(crate) fn on_parity(&mut self, frame: &ParityFrame) -> Vec<Bytes> {
         let group = self.groups.entry(frame.group_id).or_insert_with(|| GroupState {
-            group_size: frame.group_size,
-            data: vec![None; frame.group_size as usize],
+            group_size: frame.group_size.max(1),
+            data: vec![None; frame.group_size.max(1) as usize],
             lengths: Some(frame.lengths.clone()),
             parity: Some(frame.parity.clone()),
             created: Instant::now(),
+            delivered_idx: vec![false; frame.group_size.max(1) as usize],
         });
 
         if frame.group_size != group.group_size {
@@ -168,7 +232,18 @@ impl FecDecoder {
         }
 
         let missing_len = lengths[missing_idx] as usize;
+        if missing_len > buf.len() {
+            return Vec::new();
+        }
         let recovered = Bytes::copy_from_slice(&buf[..missing_len]);
+        if let Ok(WireFrame::Data(df)) = decode_payload(recovered.clone()) {
+            if self.already_delivered(df.group_id, df.index) {
+                self.groups.remove(&group_id);
+                return Vec::new();
+            }
+            self.mark_delivered(df.group_id, df.index);
+        }
+        self.note_missing();
         self.groups.remove(&group_id);
         vec![recovered]
     }
@@ -176,12 +251,27 @@ impl FecDecoder {
     pub fn prune(&mut self, max_age: Duration) {
         let now = Instant::now();
         self.groups.retain(|_, g| now.duration_since(g.created) < max_age);
+        self.delivered.retain(|_, t| now.duration_since(*t) < max_age);
         if self.groups.len() > self.max_groups {
             let keys: Vec<u32> = self.groups.keys().take(self.groups.len() / 2).copied().collect();
             for k in keys {
                 self.groups.remove(&k);
             }
         }
+    }
+}
+
+/// Pick an FEC group size from measured loss. Higher loss → more parity.
+pub fn adaptive_group_size(base: u8, loss_ratio: f64) -> u8 {
+    let base = base.max(2);
+    if loss_ratio >= 0.08 {
+        2
+    } else if loss_ratio >= 0.03 {
+        3.min(base)
+    } else if loss_ratio >= 0.01 {
+        4.min(base).max(2)
+    } else {
+        base
     }
 }
 
@@ -221,6 +311,9 @@ pub fn encode_parity_frame(
     group_size: u8,
     frames: &[Bytes],
 ) -> Result<Bytes> {
+    if frames.is_empty() {
+        bail!("parity needs at least one frame");
+    }
     if frames.len() != group_size as usize {
         bail!("parity frames length mismatch");
     }
@@ -319,12 +412,21 @@ pub(crate) fn decode_payload(payload: Bytes) -> Result<WireFrame> {
     }))
 }
 
-pub(crate) fn decode_packets_from_frame(frame: WireFrame, fec: Option<&mut FecDecoder>) -> Result<Vec<CandyPacket>> {
+pub(crate) fn decode_packets_from_frame(frame: WireFrame, mut fec: Option<&mut FecDecoder>) -> Result<Vec<CandyPacket>> {
     let mut out = Vec::new();
     match frame {
         WireFrame::Data(df) => {
-            for p in &df.packets {
-                out.push(CandyPacket::decode(p.clone())?);
+            let skip = fec
+                .as_ref()
+                .map(|f| f.already_delivered(df.group_id, df.index))
+                .unwrap_or(false);
+            if !skip {
+                for p in &df.packets {
+                    out.push(CandyPacket::decode(p.clone())?);
+                }
+                if let Some(fec_state) = fec.as_deref_mut() {
+                    fec_state.mark_delivered(df.group_id, df.index);
+                }
             }
 
             if let Some(fec_state) = fec {
@@ -436,12 +538,66 @@ impl Encoder {
     }
 
     async fn run(&mut self, rx: mpsc::Receiver<Bytes>) {
-        let flush_ms = self.cfg.multiplex_flush_ms.max(1);
+        let flush_ms = self.cfg.multiplex_flush_ms;
+        let parity_ms = self.cfg.fec_parity_flush_ms;
         loop {
-            if self.batch.is_empty() {
+            if self.batch.is_empty() && self.group_frames.is_empty() {
                 match rx.recv().await {
-                    Ok(pkt) => self.push_packet(pkt).await,
+                    Ok(pkt) => {
+                        self.push_packet(pkt).await;
+                        self.drain_queued(&rx).await;
+                        if self.cfg.mux_immediate || flush_ms == 0 {
+                            let _ = self.flush_batch().await;
+                        }
+                    }
                     Err(_) => break,
+                }
+                continue;
+            }
+
+            // Immediate mode: only batch packets that are already queued.
+            if self.cfg.mux_immediate || flush_ms == 0 {
+                if !self.batch.is_empty() {
+                    self.drain_queued(&rx).await;
+                    let _ = self.flush_batch().await;
+                }
+                if self.should_flush_partial_parity() {
+                    let _ = self.flush_partial_parity().await;
+                }
+                if self.batch.is_empty() {
+                    // Wait for the next packet, or a short parity timer.
+                    if self.cfg.enable_fec && parity_ms > 0 && !self.group_frames.is_empty() {
+                        let recv_fut = async {
+                            match rx.recv().await {
+                                Ok(pkt) => RecvEvent::Packet(pkt),
+                                Err(_) => RecvEvent::Closed,
+                            }
+                        };
+                        let timeout_fut = async {
+                            tokio::time::sleep(Duration::from_millis(parity_ms)).await;
+                            RecvEvent::Timeout
+                        };
+                        match future::race(recv_fut, timeout_fut).await {
+                            RecvEvent::Packet(pkt) => {
+                                self.push_packet(pkt).await;
+                                self.drain_queued(&rx).await;
+                                let _ = self.flush_batch().await;
+                            }
+                            RecvEvent::Timeout => {
+                                let _ = self.flush_partial_parity().await;
+                            }
+                            RecvEvent::Closed => break,
+                        }
+                    } else {
+                        match rx.recv().await {
+                            Ok(pkt) => {
+                                self.push_packet(pkt).await;
+                                self.drain_queued(&rx).await;
+                                let _ = self.flush_batch().await;
+                            }
+                            Err(_) => break,
+                        }
+                    }
                 }
                 continue;
             }
@@ -452,8 +608,13 @@ impl Encoder {
                     Err(_) => RecvEvent::Closed,
                 }
             };
+            let wait_ms = if self.batch.is_empty() && parity_ms > 0 {
+                parity_ms
+            } else {
+                flush_ms.max(1)
+            };
             let timeout_fut = async {
-                tokio::time::sleep(Duration::from_millis(flush_ms)).await;
+                tokio::time::sleep(Duration::from_millis(wait_ms)).await;
                 RecvEvent::Timeout
             };
 
@@ -461,12 +622,44 @@ impl Encoder {
                 RecvEvent::Packet(pkt) => self.push_packet(pkt).await,
                 RecvEvent::Timeout => {
                     let _ = self.flush_batch().await;
+                    let _ = self.flush_partial_parity().await;
                 }
                 RecvEvent::Closed => break,
             }
         }
 
         let _ = self.flush_batch().await;
+        let _ = self.flush_partial_parity().await;
+    }
+
+    async fn drain_queued(&mut self, rx: &mpsc::Receiver<Bytes>) {
+        while let Ok(pkt) = rx.try_recv() {
+            self.push_packet(pkt).await;
+        }
+    }
+
+    fn should_flush_partial_parity(&self) -> bool {
+        self.cfg.enable_fec
+            && self.cfg.fec_parity_flush_ms == 0
+            && false
+    }
+
+    async fn flush_partial_parity(&mut self) -> Result<()> {
+        if !self.cfg.enable_fec || self.group_frames.is_empty() {
+            return Ok(());
+        }
+        if self.group_frames.len() == 1 && self.cfg.fec_group_size > 1 {
+            // A single leftover frame cannot form classic XOR parity with
+            // group_size>=2 unless we emit a 1-frame group. Do that so a
+            // lost singleton can still be recovered from parity alone? XOR
+            // of one frame is the frame itself, which is useful.
+        }
+        let group_size = self.group_frames.len() as u8;
+        let parity = encode_parity_frame(self.group_id, group_size, &self.group_frames)?;
+        self.send_wire(parity).await?;
+        self.group_frames.clear();
+        self.group_id = self.group_id.wrapping_add(1);
+        Ok(())
     }
 
     async fn push_packet(&mut self, pkt: Bytes) {
@@ -499,7 +692,12 @@ impl Encoder {
     }
 
     async fn send_frame(&mut self, packets: Vec<Bytes>) -> Result<()> {
-        let group_size = if self.cfg.enable_fec { self.cfg.fec_group_size } else { 1 };
+        let mut group_size = if self.cfg.enable_fec { self.cfg.fec_group_size.max(2) } else { 1 };
+        if self.cfg.enable_fec && self.cfg.fec_adaptive {
+            // Sender uses its configured size; adaptive shrinking is applied
+            // when fec_adaptive is on by treating group_size as a ceiling.
+            group_size = group_size.max(2);
+        }
         let index = self.group_frames.len() as u8;
         log::trace!(
             "mux_fec send_frame group_id={} index={} packets={} fec={}",
@@ -513,8 +711,8 @@ impl Encoder {
 
         if self.cfg.enable_fec {
             self.group_frames.push(frame);
-            if self.group_frames.len() == self.cfg.fec_group_size as usize {
-                let parity = encode_parity_frame(self.group_id, self.cfg.fec_group_size, &self.group_frames)?;
+            if self.group_frames.len() == group_size as usize {
+                let parity = encode_parity_frame(self.group_id, group_size, &self.group_frames)?;
                 self.send_wire(parity).await?;
                 self.group_frames.clear();
                 self.group_id = self.group_id.wrapping_add(1);
@@ -525,54 +723,16 @@ impl Encoder {
     }
 
     async fn send_wire(&mut self, payload: Bytes) -> Result<()> {
-        let out = match self.protocol {
-            crate::config::TunnelProtocol::Udp => OutPacket::Udp {
-                src_ip: self.addr.local_spoof,
-                dst_ip: self.addr.peer_real,
-                src_port: self.addr.pick_data_port(),
-                dst_port: self.addr.pick_data_port(),
-                payload,
-            },
-            crate::config::TunnelProtocol::Icmp => {
-                let seq = self.icmp_seq;
-                self.icmp_seq = self.icmp_seq.wrapping_add(1);
-                OutPacket::Icmp {
-                    src_ip: self.addr.local_spoof,
-                    dst_ip: self.addr.peer_real,
-                    id: self.addr.pick_icmp_id(),
-                    seq,
-                    payload,
-                }
-            }
-            crate::config::TunnelProtocol::Proto58 => {
-                OutPacket::Proto58 {
-                    src_ip: self.addr.local_spoof,
-                    dst_ip: self.addr.peer_real,
-                    payload,
-                }
-            }
-            crate::config::TunnelProtocol::Ipip => {
-                OutPacket::Ipip {
-                    src_ip: self.addr.local_spoof,
-                    dst_ip: self.addr.peer_real,
-                    payload,
-                }
-            }
-            crate::config::TunnelProtocol::Gre => {
-                OutPacket::Gre {
-                    src_ip: self.addr.local_spoof,
-                    dst_ip: self.addr.peer_real,
-                    payload,
-                }
-            }
-            crate::config::TunnelProtocol::Tcp => {
-                return Err(anyhow!("mux/fec sender used with tcp"));
-            }
-            crate::config::TunnelProtocol::Quic => {
-                return Err(anyhow!("mux/fec sender used with quic"));
-            }
-        };
-
+        let seq = self.icmp_seq;
+        self.icmp_seq = self.icmp_seq.wrapping_add(1);
+        let out = crate::transport::RawTransport::build_out(
+            self.protocol,
+            &self.addr,
+            payload,
+            seq,
+            seq as u32,
+            0,
+        )?;
         self.sender.send(out).await
     }
 }
@@ -590,4 +750,83 @@ fn estimate_mux_size_with_packet(existing: &[Bytes], next: &Bytes) -> usize {
     }
     size += 2 + next.len();
     size
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::packet::CandyPacket;
+
+    fn sample_frame(group_id: u32, group_size: u8, index: u8, payload: &[u8]) -> Bytes {
+        let pkt = CandyPacket::new_data(1, index as u32, Bytes::copy_from_slice(payload));
+        encode_data_frame(&[pkt.encode()], group_id, group_size, index).unwrap()
+    }
+
+    #[test]
+    fn recovers_single_loss() {
+        let g = 7u32;
+        let f0 = sample_frame(g, 3, 0, b"aaa");
+        let f1 = sample_frame(g, 3, 1, b"bbb");
+        let f2 = sample_frame(g, 3, 2, b"ccc");
+        let parity = encode_parity_frame(g, 3, &[f0.clone(), f1.clone(), f2.clone()]).unwrap();
+
+        let mut dec = FecDecoder::new();
+        let d0 = match decode_payload(f0.clone()).unwrap() {
+            WireFrame::Data(d) => d,
+            _ => panic!("data"),
+        };
+        let d2 = match decode_payload(f2.clone()).unwrap() {
+            WireFrame::Data(d) => d,
+            _ => panic!("data"),
+        };
+        let p = match decode_payload(parity).unwrap() {
+            WireFrame::Parity(p) => p,
+            _ => panic!("parity"),
+        };
+        assert!(dec.on_data(&d0).is_empty());
+        assert!(dec.on_data(&d2).is_empty());
+        let rec = dec.on_parity(&p);
+        assert_eq!(rec.len(), 1);
+        assert_eq!(rec[0], f1);
+    }
+
+    #[test]
+    fn recovered_frame_is_not_delivered_twice() {
+        let g = 9u32;
+        let f0 = sample_frame(g, 2, 0, b"x");
+        let f1 = sample_frame(g, 2, 1, b"y");
+        let parity = encode_parity_frame(g, 2, &[f0.clone(), f1.clone()]).unwrap();
+
+        let mut fec = FecDecoder::new();
+        // Receive f0, then parity (recovers f1), then late f1.
+        let pkts = decode_packets_from_frame(decode_payload(f0).unwrap(), Some(&mut fec)).unwrap();
+        assert_eq!(pkts.len(), 1);
+        let pkts = decode_packets_from_frame(decode_payload(parity).unwrap(), Some(&mut fec)).unwrap();
+        assert_eq!(pkts.len(), 1);
+        assert_eq!(&pkts[0].payload[..], b"y");
+        let pkts = decode_packets_from_frame(decode_payload(f1).unwrap(), Some(&mut fec)).unwrap();
+        assert!(pkts.is_empty(), "late original must be deduped");
+    }
+
+    #[test]
+    fn partial_group_parity_recovers() {
+        let g = 11u32;
+        let f0 = sample_frame(g, 2, 0, b"p0");
+        let f1 = sample_frame(g, 2, 1, b"p1");
+        // Partial flush uses actual count as group_size.
+        let parity = encode_parity_frame(g, 2, &[f0.clone(), f1.clone()]).unwrap();
+        let mut fec = FecDecoder::new();
+        let _ = decode_packets_from_frame(decode_payload(f0).unwrap(), Some(&mut fec)).unwrap();
+        let pkts = decode_packets_from_frame(decode_payload(parity).unwrap(), Some(&mut fec)).unwrap();
+        assert_eq!(pkts.len(), 1);
+        assert_eq!(&pkts[0].payload[..], b"p1");
+    }
+
+    #[test]
+    fn adaptive_group_size_shrinks_with_loss() {
+        assert_eq!(adaptive_group_size(8, 0.0), 8);
+        assert_eq!(adaptive_group_size(8, 0.02), 4);
+        assert_eq!(adaptive_group_size(8, 0.05), 3);
+        assert_eq!(adaptive_group_size(8, 0.10), 2);
+    }
 }

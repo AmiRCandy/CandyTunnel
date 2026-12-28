@@ -20,9 +20,8 @@ use event_listener::Event;
 use futures_lite::future;
 
 use crate::config::Config;
-use crate::config::TunnelProtocol;
 use crate::packet::{CandyPacket, PacketKind};
-use crate::raw_socket::{OutPacket, RawSender};
+use crate::raw_socket::RawSender;
 use crate::quic::QuicSender;
 use crate::mux_fec::MuxFecSender;
 
@@ -487,81 +486,35 @@ impl TunnelManager {
                 }
 
                 let enc = pkt.encode();
-                let out = match self.0.cfg.uplink_protocol {
-                    TunnelProtocol::Udp => OutPacket::Udp {
-                        src_ip:   addr.local_spoof,
-                        dst_ip:   addr.peer_real,
-                        src_port: addr.pick_data_port(),
-                        dst_port: addr.pick_data_port(),
-                        payload:  enc,
-                    },
-                    TunnelProtocol::Icmp => {
-                        let seq = match self.0.tunnels.get(&pkt.tunnel_id) {
-                            Some(tunnel) => {
-                                let mut t = tunnel.lock().await;
-                                let s = t.icmp_seq_next;
-                                t.icmp_seq_next = t.icmp_seq_next.wrapping_add(1);
-                                s
-                            }
-                            None => (pkt.seq & 0xffff) as u16,
-                        };
-                        OutPacket::Icmp {
-                            src_ip:  addr.local_spoof,
-                            dst_ip:  addr.peer_real,
-                            id:      addr.pick_icmp_id(),
-                            seq,
-                            payload: enc,
-                        }
+                let icmp_seq = match self.0.tunnels.get(&pkt.tunnel_id) {
+                    Some(tunnel) => {
+                        let mut t = tunnel.lock().await;
+                        let s = t.icmp_seq_next;
+                        t.icmp_seq_next = t.icmp_seq_next.wrapping_add(1);
+                        s
                     }
-                    TunnelProtocol::Proto58 => {
-                        OutPacket::Proto58 {
-                            src_ip:  addr.local_spoof,
-                            dst_ip:  addr.peer_real,
-                            payload: enc,
-                        }
-                    }
-                    TunnelProtocol::Ipip => {
-                        OutPacket::Ipip {
-                            src_ip:  addr.local_spoof,
-                            dst_ip:  addr.peer_real,
-                            payload: enc,
-                        }
-                    }
-                    TunnelProtocol::Gre => {
-                        OutPacket::Gre {
-                            src_ip:  addr.local_spoof,
-                            dst_ip:  addr.peer_real,
-                            payload: enc,
-                        }
-                    }
-                    TunnelProtocol::Tcp => {
-                        let (seq, ack) = match self.0.tunnels.get(&pkt.tunnel_id) {
-                            Some(tunnel) => {
-                                let mut t = tunnel.lock().await;
-                                let s = t.tcp_seq_next;
-                                let a = t.tcp_ack_next;
-                                let inc = (enc.len().max(1)) as u32;
-                                t.tcp_seq_next = t.tcp_seq_next.wrapping_add(inc);
-                                t.tcp_ack_next = t.tcp_ack_next.wrapping_add(1);
-                                (s, a)
-                            }
-                            None => (pkt.seq, 0),
-                        };
-                        OutPacket::Tcp {
-                            src_ip:   addr.local_spoof,
-                            dst_ip:   addr.peer_real,
-                            src_port: addr.pick_data_port(),
-                            dst_port: addr.pick_data_port(),
-                            seq,
-                            ack,
-                            flags:    (pnet_packet::tcp::TcpFlags::PSH | pnet_packet::tcp::TcpFlags::ACK) as u8,
-                            payload:  enc,
-                        }
-                    }
-                    TunnelProtocol::Quic => {
-                        return Err(anyhow!("quic sender used with raw transport"));
-                    }
+                    None => (pkt.seq & 0xffff) as u16,
                 };
+                let (tcp_seq, tcp_ack) = match self.0.tunnels.get(&pkt.tunnel_id) {
+                    Some(tunnel) => {
+                        let mut t = tunnel.lock().await;
+                        let s = t.tcp_seq_next;
+                        let a = t.tcp_ack_next;
+                        let inc = (enc.len().max(1)) as u32;
+                        t.tcp_seq_next = t.tcp_seq_next.wrapping_add(inc);
+                        t.tcp_ack_next = t.tcp_ack_next.wrapping_add(1);
+                        (s, a)
+                    }
+                    None => (pkt.seq, 0),
+                };
+                let out = crate::transport::RawTransport::build_out(
+                    self.0.cfg.uplink_protocol,
+                    addr,
+                    enc,
+                    icmp_seq,
+                    tcp_seq,
+                    tcp_ack,
+                )?;
                 sender.send(out).await
             }
             PacketSender::Quic(sender) => sender.send(pkt).await,

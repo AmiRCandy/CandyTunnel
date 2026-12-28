@@ -682,6 +682,14 @@ channel_capacity       = ${channel_capacity}
 io_channel_capacity    = ${io_channel_capacity}
 runtime_worker_threads = ${runtime_worker_threads}
 
+# v4.2 optional features (defaults preserve v4.1 wire format)
+# crypto_mode = "aead"
+# enable_arq = false
+# auto_mtu = true
+# path_mtu = 1500
+# quic_datagram = false
+# quic_camouflage = false
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Logging
 # ─────────────────────────────────────────────────────────────────────────────
