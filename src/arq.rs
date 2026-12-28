@@ -256,13 +256,9 @@ impl ArqSession {
         let una = self.send_una;
         let sack_hole = sack != 0 && self.send_buf.contains_key(&una);
         if self.dup_acks >= FAST_RETX_THRESH || sack_hole {
-            if let Some(slot) = self.send_buf.get_mut(&una) {
-                slot.fast_acks = slot.fast_acks.saturating_add(1);
-                if sack_hole || slot.fast_acks >= FAST_RETX_THRESH {
-                    slot.fast_acks = 0;
-                    if let Some(frame) = self.retransmit(una) {
-                        outbound.push(frame);
-                    }
+            if self.send_buf.contains_key(&una) {
+                if let Some(frame) = self.retransmit(una) {
+                    outbound.push(frame);
                 }
             }
             if self.dup_acks >= FAST_RETX_THRESH {

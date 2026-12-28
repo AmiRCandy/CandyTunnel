@@ -22,6 +22,13 @@ const FLAG_PARITY: u8 = 0x01;
 const FLAG_MUX: u8 = 0x02;
 const HEADER_LEN: usize = 1 + 1 + 1 + 4 + 1 + 1; // magic + ver + flags + group_id + group_size + index
 
+static OBSERVED_LOSS_PPM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Latest receive-side FEC loss estimate in parts per million.
+pub fn observed_loss_ppm() -> u32 {
+    OBSERVED_LOSS_PPM.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Debug, Clone)]
 pub struct MuxFecConfig {
     pub enable_multiplex: bool,
@@ -150,6 +157,7 @@ impl FecDecoder {
         let instant = ((self.missing_frames as u128) * 1_000_000 / (total as u128)) as u32;
         // EWMA with alpha ≈ 1/8
         self.loss_ppm = (self.loss_ppm.saturating_mul(7) + instant) / 8;
+        OBSERVED_LOSS_PPM.store(self.loss_ppm, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub(crate) fn on_data(&mut self, frame: &DataFrame) -> Vec<Bytes> {
@@ -482,9 +490,6 @@ impl MuxFecSender {
         capacity: usize,
     ) -> Result<Self> {
         cfg.validate()?;
-        if cfg.fec_adaptive {
-            log::warn!("fec_adaptive keeps fec_group_size as the ceiling until a loss sample is wired in");
-        }
         log::debug!(
             "mux_fec spawn enable_mux={} enable_fec={} group={} max_payload={} proto={:?}",
             cfg.enable_multiplex,
@@ -523,10 +528,12 @@ struct Encoder {
     group_id: u32,
     group_frames: Vec<Bytes>,
     icmp_seq: u16,
+    active_group_size: u8,
 }
 
 impl Encoder {
     fn new(cfg: MuxFecConfig, sender: RawSender, addr: PeerAddr, protocol: crate::config::TunnelProtocol) -> Self {
+        let active_group_size = cfg.fec_group_size.max(2);
         Self {
             cfg,
             sender,
@@ -537,6 +544,7 @@ impl Encoder {
             group_id: rand::random(),
             group_frames: Vec::new(),
             icmp_seq: rand::random(),
+            active_group_size,
         }
     }
 
@@ -625,7 +633,9 @@ impl Encoder {
                 RecvEvent::Packet(pkt) => self.push_packet(pkt).await,
                 RecvEvent::Timeout => {
                     let _ = self.flush_batch().await;
-                    let _ = self.flush_partial_parity().await;
+                    if self.cfg.fec_parity_flush_ms > 0 {
+                        let _ = self.flush_partial_parity().await;
+                    }
                 }
                 RecvEvent::Closed => break,
             }
@@ -659,7 +669,7 @@ impl Encoder {
         }
         // Data frames in this group were encoded with the configured group size.
         // A partial parity must use that same size or the decoder drops the group.
-        let group_size = self.cfg.fec_group_size.max(2);
+        let group_size = self.active_group_size.max(2);
         if self.group_frames.len() != group_size as usize {
             // Pad with empty frames so the parity group size matches the data headers.
             while self.group_frames.len() < group_size as usize {
@@ -707,10 +717,12 @@ impl Encoder {
 
     async fn send_frame(&mut self, packets: Vec<Bytes>) -> Result<()> {
         let mut group_size = if self.cfg.enable_fec { self.cfg.fec_group_size.max(2) } else { 1 };
-        if self.cfg.enable_fec && self.cfg.fec_adaptive {
-            // Sender uses its configured size; adaptive shrinking is applied
-            // when fec_adaptive is on by treating group_size as a ceiling.
-            group_size = group_size.max(2);
+        if self.cfg.enable_fec && self.cfg.fec_adaptive && self.group_frames.is_empty() {
+            let loss = (observed_loss_ppm() as f64) / 1_000_000.0;
+            group_size = adaptive_group_size(group_size, loss);
+            self.active_group_size = group_size;
+        } else if self.cfg.enable_fec && !self.group_frames.is_empty() {
+            group_size = self.active_group_size.max(2);
         }
         let index = self.group_frames.len() as u8;
         log::trace!(
