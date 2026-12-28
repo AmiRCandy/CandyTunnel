@@ -740,10 +740,11 @@ pub fn pick_data_port(data_port: u16, pool: &Option<Arc<Vec<u16>>>) -> u16 {
 }
 
 fn resolve_crypto_mode(raw: &str, enable_xor: bool) -> anyhow::Result<CryptoMode> {
-    if raw.trim().is_empty() || raw.eq_ignore_ascii_case("auto") {
+    let mode = raw.trim();
+    if mode.is_empty() || mode.eq_ignore_ascii_case("auto") {
         return Ok(if enable_xor { CryptoMode::ChaCha20 } else { CryptoMode::None });
     }
-    CryptoMode::parse(raw)
+    CryptoMode::parse(mode)
 }
 
 fn read_used_ports(ip: Ipv4Addr) -> HashSet<u16> {

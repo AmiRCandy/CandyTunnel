@@ -181,6 +181,13 @@ impl QuicSender {
                         drop(guard);
                         return self.send_stream(enc).await;
                     }
+                    Err(quiche::Error::BufferTooShort) => {
+                        // Full-size tunnel packets can exceed the negotiated
+                        // DATAGRAM capacity. Keep the tunnel alive on stream 0.
+                        log::debug!("QUIC datagram too large ({} bytes); using stream 0", enc.len());
+                        drop(guard);
+                        return self.send_stream(enc).await;
+                    }
                     Err(e) => return Err(anyhow!("quic dgram_send: {e}")),
                 }
             }
@@ -400,7 +407,9 @@ async fn process_readable(conn: &mut quiche::Connection, inner: &Arc<Inner>) -> 
             match conn.dgram_recv(&mut dgram) {
                 Ok(len) => match CandyPacket::decode(Bytes::copy_from_slice(&dgram[..len])) {
                     Ok(pkt) => {
-                        let _ = inner.recv_tx.send_blocking(pkt);
+                        if inner.recv_tx.try_send(pkt).is_err() {
+                            log::debug!("quic datagram dropped: receive queue full");
+                        }
                     }
                     Err(e) => log::trace!("quic dgram decode: {}", e),
                 },
@@ -447,7 +456,9 @@ fn drain_frames(buf: &mut BytesMut, tx: &mpsc::Sender<CandyPacket>) -> Result<()
         let payload = buf.split_to(len).freeze();
         match CandyPacket::decode(payload) {
             Ok(pkt) => {
-                let _ = tx.send_blocking(pkt);
+                if tx.try_send(pkt).is_err() {
+                    log::debug!("quic stream frame dropped: receive queue full");
+                }
             }
             Err(e) => {
                 log::trace!("quic decode: {}", e);

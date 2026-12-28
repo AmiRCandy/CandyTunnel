@@ -482,6 +482,9 @@ impl MuxFecSender {
         capacity: usize,
     ) -> Result<Self> {
         cfg.validate()?;
+        if cfg.fec_adaptive {
+            log::warn!("fec_adaptive keeps fec_group_size as the ceiling until a loss sample is wired in");
+        }
         log::debug!(
             "mux_fec spawn enable_mux={} enable_fec={} group={} max_payload={} proto={:?}",
             cfg.enable_multiplex,
@@ -654,7 +657,18 @@ impl Encoder {
             // lost singleton can still be recovered from parity alone? XOR
             // of one frame is the frame itself, which is useful.
         }
-        let group_size = self.group_frames.len() as u8;
+        // Data frames in this group were encoded with the configured group size.
+        // A partial parity must use that same size or the decoder drops the group.
+        let group_size = self.cfg.fec_group_size.max(2);
+        if self.group_frames.len() != group_size as usize {
+            // Pad with empty frames so the parity group size matches the data headers.
+            while self.group_frames.len() < group_size as usize {
+                let index = self.group_frames.len() as u8;
+                let pad = encode_data_frame(&[], self.group_id, group_size, index)?;
+                self.send_wire(pad.clone()).await?;
+                self.group_frames.push(pad);
+            }
+        }
         let parity = encode_parity_frame(self.group_id, group_size, &self.group_frames)?;
         self.send_wire(parity).await?;
         self.group_frames.clear();

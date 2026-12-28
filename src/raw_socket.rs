@@ -276,7 +276,11 @@ impl RawSender {
         }
 
         let workers = tune.io_workers.max(1);
-        for i in 0..workers {
+        let mut fds = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            fds.push(create_raw_send_socket_tuned(&tune)?);
+        }
+        for (i, fd) in fds.into_iter().enumerate() {
             let rx_w = rx.clone();
             let crypto_w = crypto.clone();
             let dpi_w = dpi.clone();
@@ -284,7 +288,7 @@ impl RawSender {
             std::thread::Builder::new()
                 .name(format!("raw-send-{i}"))
                 .spawn(move || {
-                    send_worker_loop(rx_w, crypto_w, dpi_w, tune_w);
+                    send_worker_loop(fd, rx_w, crypto_w, dpi_w, tune_w);
                 })
                 .context("spawn raw send thread")?;
         }
@@ -376,18 +380,12 @@ fn prepare_out_packet(
 }
 
 fn send_worker_loop(
+    fd: RawFd,
     rx: mpsc::Receiver<OutPacket>,
     crypto: FrameCrypto,
     dpi: DpiObfuscation,
     tune: IoTune,
 ) {
-    let fd = match create_raw_send_socket_tuned(&tune) {
-        Ok(fd) => fd,
-        Err(e) => {
-            log::error!("raw send socket: {e}");
-            return;
-        }
-    };
     let mut pending: Vec<OutPacket> = Vec::with_capacity(32);
     while let Ok(first) = rx.recv_blocking() {
         pending.clear();
@@ -611,31 +609,39 @@ fn getsock_buf(fd: RawFd, opt: libc::c_int) -> libc::c_int {
 fn set_sock_buf_tuned(fd: RawFd, tune: &IoTune) {
     let size = tune.sock_buf_bytes.min(i32::MAX as usize) as libc::c_int;
     unsafe {
+        let mut snd_forced = false;
+        let mut rcv_forced = false;
         if tune.force_sock_buf {
-            let snd = libc::setsockopt(
+            snd_forced = libc::setsockopt(
                 fd, libc::SOL_SOCKET, SO_SNDBUFFORCE,
                 &size as *const _ as *const libc::c_void,
                 std::mem::size_of_val(&size) as libc::socklen_t,
-            );
-            let rcv = libc::setsockopt(
+            ) == 0;
+            rcv_forced = libc::setsockopt(
                 fd, libc::SOL_SOCKET, SO_RCVBUFFORCE,
                 &size as *const _ as *const libc::c_void,
                 std::mem::size_of_val(&size) as libc::socklen_t,
-            );
-            if snd < 0 || rcv < 0 {
+            ) == 0;
+            if !snd_forced || !rcv_forced {
                 log::debug!("SO_*BUFFORCE failed, falling back to SO_*BUF");
             }
         }
-        libc::setsockopt(
-            fd, libc::SOL_SOCKET, libc::SO_SNDBUF,
-            &size as *const _ as *const libc::c_void,
-            std::mem::size_of_val(&size) as libc::socklen_t,
-        );
-        libc::setsockopt(
-            fd, libc::SOL_SOCKET, libc::SO_RCVBUF,
-            &size as *const _ as *const libc::c_void,
-            std::mem::size_of_val(&size) as libc::socklen_t,
-        );
+        // A later SO_SNDBUF/SO_RCVBUF is clamped to rmem_max/wmem_max and would
+        // undo a successful FORCE. Only fall back for the direction that failed.
+        if !snd_forced {
+            libc::setsockopt(
+                fd, libc::SOL_SOCKET, libc::SO_SNDBUF,
+                &size as *const _ as *const libc::c_void,
+                std::mem::size_of_val(&size) as libc::socklen_t,
+            );
+        }
+        if !rcv_forced {
+            libc::setsockopt(
+                fd, libc::SOL_SOCKET, libc::SO_RCVBUF,
+                &size as *const _ as *const libc::c_void,
+                std::mem::size_of_val(&size) as libc::socklen_t,
+            );
+        }
     }
     // Linux doubles the requested value; log what the kernel actually applied.
     let eff_snd = getsock_buf(fd, libc::SO_SNDBUF);
@@ -1487,7 +1493,8 @@ fn tcp_recv_loop(
 }
 
 const RECV_BATCH: usize = 16;
-const RECV_SLOT: usize = 2048;
+/// Full IPv4 datagram. A 2048-byte slot truncated jumbo / high-MTU frames.
+const RECV_SLOT: usize = 65535;
 
 /// Receive up to [`RECV_BATCH`] packets into `buf`.
 ///

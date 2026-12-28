@@ -478,8 +478,10 @@ fn maybe_arq(cfg: &Config) -> Option<std::sync::Arc<crate::arq::ArqRuntime>> {
     if !cfg.enable_arq {
         return None;
     }
-    if matches!(cfg.uplink_protocol, TunnelProtocol::Tcp | TunnelProtocol::Quic) {
-        log::warn!("enable_arq is ignored for tcp/quic transports");
+    let uplink_raw = !matches!(cfg.uplink_protocol, TunnelProtocol::Tcp | TunnelProtocol::Quic);
+    let downlink_raw = !matches!(cfg.downlink_protocol, TunnelProtocol::Tcp | TunnelProtocol::Quic);
+    if !uplink_raw || !downlink_raw {
+        log::warn!("enable_arq requires raw transports on both uplink and downlink");
         return None;
     }
     Some(std::sync::Arc::new(crate::arq::ArqRuntime::new(crate::arq::ArqConfig {

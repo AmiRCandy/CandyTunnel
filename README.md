@@ -397,7 +397,7 @@ The manager script generates a fully-commented config file covering every option
 
 ### v4.2 optional options
 
-These keys are optional. Omitting them keeps v4.1 behaviour and wire format.
+These keys are optional. Omitting them keeps the v4.1 **wire format**. Two defaults still change local behaviour: `auto_mtu = true` may lower `mtu`/`tun_mtu` so the outer packet fits `path_mtu`, and `mux_immediate = true` flushes a mux batch as soon as the inbound queue is drained.
 
 | Field | Default | Description |
 |---|---|---|

@@ -76,6 +76,11 @@ pub fn total_overhead(input: OverheadInput) -> usize {
     if input.mux || input.fec {
         n += MUX_HDR;
     }
+    if input.fec {
+        // Parity frames carry one u16 length per group member. Budget the
+        // default group of 8 so a full parity frame still fits path_mtu.
+        n += 8 * 2;
+    }
     if input.arq {
         n += ARQ_HDR;
     }
@@ -88,7 +93,8 @@ pub fn total_overhead(input: OverheadInput) -> usize {
 /// Largest TUN payload that keeps the outer packet within `path_mtu`.
 pub fn effective_tun_mtu(path_mtu: usize, input: OverheadInput) -> usize {
     let overhead = total_overhead(input);
-    path_mtu.saturating_sub(overhead).max(576)
+    // Never raise the result above the bytes that actually remain.
+    path_mtu.saturating_sub(overhead)
 }
 
 /// Clamp configured MTU values so the wire packet fits in `path_mtu`.

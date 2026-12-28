@@ -82,11 +82,15 @@ pub fn build_filter(spec: &BpfSpec) -> Vec<SockFilter> {
     p.push(jump(BPF_JMP | BPF_JEQ | BPF_K, ip_proto, 0, 0)); // patched later
     let proto_jne = p.len() - 1;
 
-    // Optional peer IPv4 source filter (offset 12). Only the first 8 peers
-    // are encoded to keep the program small; remaining peers are still
-    // checked in userspace.
+    // Optional peer IPv4 source filter (offset 12). If the allow-list does not
+    // fit, omit the IP match so the kernel cannot drop a configured peer that
+    // userspace would have accepted.
     let mut peer_fail_jumps = Vec::new();
-    let peers: Vec<u32> = spec.peer_ips.iter().copied().take(8).collect();
+    let peers: Vec<u32> = if spec.peer_ips.len() > 8 {
+        Vec::new()
+    } else {
+        spec.peer_ips.clone()
+    };
     if !peers.is_empty() {
         p.push(stmt(BPF_LD | BPF_W | BPF_ABS, 12));
         for (i, ip) in peers.iter().enumerate() {
@@ -313,6 +317,20 @@ mod tests {
         assert!(simulate(&prog, &ipv4_udp([8, 8, 4, 4], 50000)));
         assert!(!simulate(&prog, &ipv4_udp([1, 1, 1, 1], 50000)));
         assert!(!simulate(&prog, &ipv4_udp([8, 8, 4, 4], 80)));
+    }
+
+    #[test]
+    fn oversized_peer_list_does_not_drop_unlisted_kernel_match() {
+        let spec = BpfSpec {
+            protocol: TunnelProtocol::Udp,
+            data_port: 51820,
+            port_range: None,
+            icmp_id: None,
+            peer_ips: (1..12).map(|i| u32::from_be_bytes([10, 0, 0, i])).collect(),
+        };
+        let prog = build_filter(&spec);
+        // Ninth peer must still reach userspace when the list cannot be encoded.
+        assert!(simulate(&prog, &ipv4_udp([10, 0, 0, 9], 51820)));
     }
 
     #[test]

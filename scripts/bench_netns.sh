@@ -30,7 +30,7 @@ TUN_CLI=10.66.0.2
 TUN_SRV=10.66.0.1
 
 need() { command -v "$1" >/dev/null || { echo "missing $1"; exit 1; }; }
-need ip; need ping; need iperf3
+need ip; need ping; need iperf3; need python3; need timeout
 
 if [[ $EUID -ne 0 ]]; then
   echo "run as root"; exit 1
@@ -38,8 +38,18 @@ fi
 if [[ ! -x "$BIN_AFTER" ]]; then
   echo "BIN_AFTER not executable: $BIN_AFTER"; exit 1
 fi
+if [[ -n "$BIN_BEFORE" && ! -x "$BIN_BEFORE" ]]; then
+  echo "BIN_BEFORE not executable: $BIN_BEFORE"; exit 1
+fi
 
-mkdir -p "$OUT_DIR"
+if [[ -n "${OUT_DIR_SET:-}" || "$OUT_DIR" != "/tmp/candy-bench" ]]; then
+  if [[ -e "$OUT_DIR" ]]; then
+    echo "refusing pre-existing OUT_DIR $OUT_DIR"; exit 1
+  fi
+  mkdir -m 700 "$OUT_DIR"
+else
+  OUT_DIR="$(mktemp -d /tmp/candy-bench.XXXXXX)"
+fi
 
 cleanup() {
   ip netns pids "$NS_CLI" 2>/dev/null | xargs -r kill 2>/dev/null || true
@@ -73,11 +83,17 @@ apply_netem() {
   if [[ -n "$RATE" ]]; then
     spec="$spec rate $RATE"
   fi
-  if ! ip netns exec "$NS_CLI" tc qdisc replace dev "$VETH_CLI" root netem $spec 2>/tmp/candy-netem.err; then
-    echo "WARNING: tc netem unavailable ($(tr '\n' ' ' </tmp/candy-netem.err)); continuing without delay/loss"
+  local errf="$OUT_DIR/netem.err"
+  if ! ip netns exec "$NS_CLI" tc qdisc replace dev "$VETH_CLI" root netem $spec 2>"$errf"; then
+    echo "WARNING: tc netem unavailable ($(tr '\n' ' ' <"$errf")); continuing without delay/loss"
+    ip netns exec "$NS_CLI" tc qdisc del dev "$VETH_CLI" root 2>/dev/null || true
     return 0
   fi
-  ip netns exec "$NS_SRV" tc qdisc replace dev "$VETH_SRV" root netem $spec || true
+  if ! ip netns exec "$NS_SRV" tc qdisc replace dev "$VETH_SRV" root netem $spec 2>"$errf"; then
+    echo "WARNING: server netem failed; removing partial shaping"
+    ip netns exec "$NS_CLI" tc qdisc del dev "$VETH_CLI" root 2>/dev/null || true
+    return 0
+  fi
 }
 
 write_cfg() {
@@ -155,9 +171,12 @@ run_ping() {
 
 run_iperf() {
   local label="$1" streams="$2"
-  ip netns exec "$NS_SRV" pkill iperf3 2>/dev/null || true
+  if [[ -f "$OUT_DIR/iperf-srv.pid" ]]; then
+    kill "$(cat "$OUT_DIR/iperf-srv.pid")" 2>/dev/null || true
+  fi
   sleep 0.2
   ip netns exec "$NS_SRV" iperf3 -s -1 -D --logfile "$OUT_DIR/${label}.iperf-srv.log" || true
+  ip netns exec "$NS_SRV" pidof iperf3 > "$OUT_DIR/iperf-srv.pid" || true
   sleep 0.3
   ip netns exec "$NS_CLI" timeout $((IPERF_SECS + 8)) iperf3 -c "$TUN_SRV" -P "$streams" -t "$IPERF_SECS" -J \
     > "$OUT_DIR/${label}.iperf${streams}.json" || true
@@ -187,12 +206,20 @@ run_one() {
   ip netns exec "$NS_CLI" "$bin" --config "$OUT_DIR/client.toml" --log-level warn \
     > "$OUT_DIR/${label}.client.log" 2>&1 &
   # Wait for TUN addresses.
+  local ready=0
   for i in $(seq 1 40); do
     if ip netns exec "$NS_CLI" ping -c 1 -W 1 "$TUN_SRV" >/dev/null 2>&1; then
+      ready=1
       break
     fi
     sleep 0.25
   done
+  if [[ "$ready" -ne 1 ]]; then
+    echo "$label tunnel did not become ready"
+    tail -20 "$OUT_DIR/${label}.server.log" || true
+    tail -20 "$OUT_DIR/${label}.client.log" || true
+    return 1
+  fi
   run_ping "${label}-idle"
   ip netns exec "$NS_SRV" iperf3 -s -D --logfile "$OUT_DIR/${label}.iperf-load-srv.log" || true
   sleep 0.2

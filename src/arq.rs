@@ -124,6 +124,7 @@ pub struct ArqSession {
     rttvar: f64,
     dup_acks: u32,
     last_ack: u32,
+    gap_since: Option<Instant>,
 }
 
 impl ArqSession {
@@ -139,7 +140,19 @@ impl ArqSession {
             rttvar: 0.0,
             dup_acks: 0,
             last_ack: 0,
+            gap_since: None,
         }
+    }
+
+    fn reset(&mut self) {
+        self.send_next = 1;
+        self.send_una = 1;
+        self.send_buf.clear();
+        self.recv_next = 1;
+        self.recv_buf.clear();
+        self.dup_acks = 0;
+        self.last_ack = 0;
+        self.gap_since = None;
     }
 
     pub fn can_send(&self) -> bool {
@@ -260,8 +273,15 @@ impl ArqSession {
     }
 
     fn accept_data(&mut self, seq: u32, payload: Bytes) -> Vec<Bytes> {
+        // A restarted peer begins again at sequence 1. A SYN at seq 1 after we
+        // have already advanced means the old session is gone.
+        if seq == 1 && self.recv_next > 1 && payload_is_syn(&payload) {
+            log::info!("ARQ peer restarted; resetting session");
+            self.reset();
+        }
         let mut delivered = Vec::new();
         if seq == self.recv_next {
+            self.gap_since = None;
             delivered.push(payload);
             self.recv_next = self.recv_next.wrapping_add(1);
             while let Some(buf) = self.recv_buf.remove(&self.recv_next) {
@@ -272,8 +292,32 @@ impl ArqSession {
             && seq.wrapping_sub(self.recv_next) < self.cfg.window
         {
             self.recv_buf.entry(seq).or_insert(payload);
+            if self.gap_since.is_none() {
+                self.gap_since = Some(Instant::now());
+            }
         }
         // Older duplicates are ignored.
+        delivered
+    }
+
+    /// If a hole stays open past the retry budget, skip it so later frames can drain.
+    fn skip_stale_gap(&mut self) -> Vec<Bytes> {
+        let Some(since) = self.gap_since else { return Vec::new(); };
+        let budget = self.rto().saturating_mul(self.cfg.max_retries.max(1));
+        if since.elapsed() < budget {
+            return Vec::new();
+        }
+        log::warn!("ARQ receive gap at seq {} expired; skipping", self.recv_next);
+        self.recv_next = self.recv_next.wrapping_add(1);
+        self.gap_since = None;
+        let mut delivered = Vec::new();
+        while let Some(buf) = self.recv_buf.remove(&self.recv_next) {
+            delivered.push(buf);
+            self.recv_next = self.recv_next.wrapping_add(1);
+        }
+        if !self.recv_buf.is_empty() {
+            self.gap_since = Some(Instant::now());
+        }
         delivered
     }
 
@@ -282,6 +326,11 @@ impl ArqSession {
         let sack = self.current_sack();
         let slot = self.send_buf.get_mut(&seq)?;
         if slot.retries >= self.cfg.max_retries {
+            log::warn!("ARQ seq {seq} exceeded retry budget; dropping");
+            self.send_buf.remove(&seq);
+            if self.send_una == seq {
+                self.send_una = self.send_una.wrapping_add(1);
+            }
             return None;
         }
         slot.retries += 1;
@@ -335,6 +384,12 @@ impl ArqSession {
     pub fn in_flight(&self) -> usize {
         self.send_buf.len()
     }
+}
+
+fn payload_is_syn(payload: &[u8]) -> bool {
+    payload.len() >= 6
+        && payload[0..4] == crate::packet::MAGIC.to_be_bytes()
+        && payload[5] == crate::packet::PacketKind::Syn as u8
 }
 
 fn seq_before(a: u32, b: u32) -> bool {
@@ -401,14 +456,20 @@ impl ArqRuntime {
     }
 
     pub fn wrap_outgoing(&self, payload: Bytes) -> Bytes {
-        let mut s = self.session.lock().unwrap();
-        // If the window is full, still send (best-effort) with the next seq
-        // so latency-sensitive tunnels do not stall forever.
-        if let Some(frame) = s.send_data(payload.clone()) {
-            frame
-        } else {
-            payload
+        // Stay inside ARQ framing. If the window is full, wait briefly for ACKs
+        // instead of emitting an unframed payload that would skip ordering.
+        for _ in 0..200 {
+            {
+                let mut s = self.session.lock().unwrap();
+                if let Some(frame) = s.send_data(payload.clone()) {
+                    return frame;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        log::warn!("ARQ send window stayed full; dropping payload");
+        // Empty frame is ignored by the receiver rather than delivered out of order.
+        wrap_ack(0, 0)
     }
 
     /// Returns inner payloads to decode and ACK/retx frames to emit.
@@ -417,7 +478,9 @@ impl ArqRuntime {
             return (vec![Bytes::copy_from_slice(payload)], Vec::new());
         }
         let mut s = self.session.lock().unwrap();
-        s.on_receive(payload)
+        let (mut delivered, replies) = s.on_receive(payload);
+        delivered.extend(s.skip_stale_gap());
+        (delivered, replies)
     }
 
     pub fn timeouts(&self) -> Vec<Bytes> {
@@ -501,6 +564,19 @@ mod tests {
         // Duplicate of f1 must not re-deliver.
         let (d, _) = b.on_receive(&f1);
         assert!(d.is_empty());
+    }
+
+    #[test]
+    fn restarted_peer_syn_resets_session() {
+        let mut b = ArqSession::new(ArqConfig::default());
+        let syn = crate::packet::CandyPacket::new_syn(1, 1).encode();
+        let first = wrap_data(1, 1, 0, &syn);
+        let (d, _) = b.on_receive(&first);
+        assert_eq!(d.len(), 1);
+        assert_eq!(b.recv_next, 2);
+        let again = wrap_data(1, 1, 0, &syn);
+        let (d, _) = b.on_receive(&again);
+        assert_eq!(d.len(), 1, "restarted SYN at seq 1 must be delivered");
     }
 
     #[test]
